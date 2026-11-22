@@ -74,6 +74,9 @@ function parseXrayOutbound(outbound, index = 0) {
   }
   if (!host || !Number.isInteger(port) || port < 1 || port > 65535) return null;
   const stream = outbound.streamSettings || {};
+  // Xray rejects public Trojan outbounds without TLS during core startup.
+  // Drop these at import time so they never enter scans or search results.
+  if (protocol === 'trojan' && String(stream.security || '').toLowerCase() !== 'tls') return null;
   const userRecord = first.users?.[0] || {};
   user = userRecord.id || userRecord.password || settings.password || '';
   const uri = 'xray-json:' + encodeURIComponent(JSON.stringify(outbound));
@@ -163,7 +166,8 @@ export function parseSubscription(input) {
         const password = decodeURIComponent(parsed.username || parsed.password || '');
         if (!password) continue;
         const network = getParam('type','network') || 'tcp';
-        const security = getParam('security') || 'tls';
+        const security = (getParam('security') || 'tls').toLowerCase();
+        if (security !== 'tls') continue;
         const params = Object.fromEntries(parsed.searchParams.entries());
         params.type = network; params.password = password;
         params.sni = getParam('sni','serverName','server_name') || host;
