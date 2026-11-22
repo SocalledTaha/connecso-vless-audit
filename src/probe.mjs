@@ -21,6 +21,7 @@ const XRAY = process.env.XRAY_BIN || '/usr/local/x-ui/bin/xray-linux-amd64';
 const RTT_TARGET = 'https://www.youtube.com/generate_204';
 const GEO_DB_PATH = process.env.GEOIP_DB_FILE || path.join(path.dirname(process.env.RESULTS_DIR || '/opt/vless-audit/results'), 'geo', 'dbip-country-lite.mmdb');
 const GEO_DB_MAX_AGE = 35 * 24 * 60 * 60 * 1000;
+const MAX_XRAY_WORKERS = 10;
 let geoReader = null;
 let geoReaderPromise = null;
 let observedXrayPeakRssBytes = 0;
@@ -35,7 +36,7 @@ export function calculateXrayWorkerPlan(availableBytes, _totalBytes, measuredXra
   const budgetPerWorker = measured > 0 ? Math.max(64 * MiB, Math.ceil(measured * 1.5)) : 128 * MiB;
   // One baseline worker is always allowed; the 200 MiB reserve only limits
   // additional workers and must never block the initial scan.
-  const count = Math.max(1, Math.min(3, Math.floor(Math.max(0, available - reserved) / budgetPerWorker)));
+  const count = Math.max(1, Math.min(MAX_XRAY_WORKERS, Math.floor(Math.max(0, available - reserved) / budgetPerWorker)));
   return {
     count,
     availableMiB: Math.round(available / MiB),
@@ -87,9 +88,15 @@ export async function recommendedXrayWorkers() {
 }
 
 function spawnXray(configPath) {
-  const child = spawn(XRAY, ['run', '-c', configPath], { stdio: ['ignore', 'ignore', 'pipe'] });
+  // Xray prints fatal configuration/startup errors to stdout (exit code 23),
+  // so keep both output streams for actionable diagnostics.
+  const child = spawn(XRAY, ['run', '-c', configPath], { stdio: ['ignore', 'pipe', 'pipe'] });
+  child.xrayOutput = '';
   child.xrayStderr = '';
   child.xraySpawnError = null;
+  child.stdout?.on('data', (chunk) => {
+    child.xrayOutput = (child.xrayOutput + chunk.toString('utf8')).slice(-3000);
+  });
   child.stderr?.on('data', (chunk) => {
     child.xrayStderr = (child.xrayStderr + chunk.toString('utf8')).slice(-3000);
   });
@@ -107,7 +114,7 @@ async function readXrayPeakRss(child) {
 }
 
 function xrayStartupError(child, reason = '') {
-  const stderr = String(child?.xrayStderr || '')
+  const output = String(child?.xrayStderr || child?.xrayOutput || '')
     .replace(/\u001b\[[0-9;]*m/g, '')
     .replace(/\b(password|passwd|uuid|private[_ -]?key|secret)(\s*[:=]\s*)[^\s,;]+/gi, '$1$2[redacted]')
     .replace(/\b(vless|vmess|trojan|ss|hysteria2):\/\/[^\s]+/gi, '$1://[redacted]')
@@ -116,8 +123,8 @@ function xrayStartupError(child, reason = '') {
   const exit = child?.signalCode ? `signal ${child.signalCode}` : `exit ${child?.exitCode ?? 'unknown'}`;
   const detail = spawnError
     ? `اجرای Xray ممکن نشد (${spawnError.code || spawnError.message}).`
-    : stderr
-      ? stderr.slice(-500)
+    : output
+      ? output.slice(-500)
       : reason || `Xray با ${exit} خارج شد.`;
   const error = new Error(`Xray outbound راه نیفتاد: ${detail}`);
   error.code = 'XRAY_STARTUP';

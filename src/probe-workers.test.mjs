@@ -5,9 +5,9 @@ import { calculateXrayWorkerPlan } from './probe.mjs';
 const MiB = 1024 * 1024;
 const GiB = 1024 * MiB;
 
-test('worker plan uses spare RAM on a typical 1.87 GiB VPS instead of pinning it to one worker', () => {
+test('worker plan uses spare RAM on a typical 1.87 GiB VPS', () => {
   const plan = calculateXrayWorkerPlan(790 * MiB, 1.87 * GiB);
-  assert.equal(plan.count, 3);
+  assert.equal(plan.count, 4);
   assert.equal(plan.reserveMiB, 200);
   assert.equal(plan.workerBudgetMiB, 128);
 });
@@ -17,7 +17,7 @@ test('worker plan stays at one worker when the host is under memory pressure', (
   assert.equal(plan.count, 1);
 });
 
-test('worker plan never exceeds the supported three independent Xray processes', () => {
+test('worker plan never exceeds the supported ten independent Xray processes', () => {
   const plan = calculateXrayWorkerPlan(8 * GiB, 16 * GiB);
-  assert.equal(plan.count, 3);
+  assert.equal(plan.count, 10);
 });

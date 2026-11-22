@@ -27,6 +27,7 @@ const execFileAsync = promisify(execFile);
 const CHUNK_SIZE = 100;
 const AUTO_BATCH_SIZE = 10;
 const MAX_ROUTES_PER_XRAY = 10;
+const MAX_XRAY_WORKERS = 10;
 const PING_ALL_BATCH_SIZE = 5;
 const MAX_CONFIGS_PER_AUDIT = 2500;
 const SUPPORTED_PROTOCOL_IDS = new Set(['vless','vmess','trojan','shadowsocks','hysteria2','wireguard','masque']);
@@ -263,6 +264,7 @@ async function beginJob(configs, offset, subscriptionUrl = '', message = '', sca
     offset,
     batchSize: AUTO_BATCH_SIZE,
     workerCount: 0,
+    workerLimit: Math.max(0, Math.min(MAX_XRAY_WORKERS, Number.parseInt(scanOptions.workerLimit, 10) || 0)),
     // The bulk pass is intentionally lightweight: route RTT and direct
     // endpoint-connect time only. Service checks run on explicit interaction.
     checkExit: false,
@@ -389,7 +391,7 @@ async function runJob(job, configs, operation = null) {
     const liveChecked = new Set(checked);
     job.progressDone = liveChecked.size;
     const remaining = configs.map((config, index) => ({ config, index })).filter((item) => !checked.has(item.index));
-    const workerLimit = Number(job.workerLimit) > 0 ? Math.min(3, Number(job.workerLimit)) : 3;
+    const workerLimit = Number(job.workerLimit) > 0 ? Math.min(MAX_XRAY_WORKERS, Number(job.workerLimit)) : MAX_XRAY_WORKERS;
     let saveQueue = Promise.resolve();
     const persistBatch = (batchResults, indexes) => {
       saveQueue = saveQueue.then(async () => {
@@ -991,7 +993,9 @@ async function route(request, response) {
     if (!configs.length && !subscriptionUrl) return fail(response, 400, 'در ورودی ذخیره‌شده کانفیگ پشتیبانی‌شده‌ای پیدا نشد.');
     const offset = 0;
     const message = configs.length ? '' : parsedConfigs.length ? 'در این اشتراک از پروتکل‌های انتخاب‌شده کانفیگی پیدا نشد.' : 'فهرست دریافت شد، اما کانفیگ سازگار برای بررسی در آن نبود.';
-    return sendJson(response, 202, await beginJob(configs, offset, subscriptionUrl, message, { checkExit: false, serviceIds: [], protocolIds, securityTypes, transportTypes, title: previous.title, tags: previous.tags }));
+    const workerLimit = input.workerLimit === undefined ? Number(previous.workerLimit) || 0 : Number(input.workerLimit);
+    if (!Number.isInteger(workerLimit) || workerLimit < 0 || workerLimit > MAX_XRAY_WORKERS) return fail(response, 400, `تعداد worker باید بین ۰ تا ${MAX_XRAY_WORKERS} باشد؛ صفر یعنی خودکار.`);
+    return sendJson(response, 202, await beginJob(configs, offset, subscriptionUrl, message, { checkExit: false, serviceIds: [], protocolIds, securityTypes, transportTypes, title: previous.title, tags: previous.tags, workerLimit }));
   }
   const pingAllMatch = url.pathname.match(/^\/api\/jobs\/([A-Za-z0-9_-]+)\/results\/ping-all$/);
   if (request.method === 'POST' && pingAllMatch) {
@@ -1106,7 +1110,9 @@ async function route(request, response) {
     const tags = [...new Set((Array.isArray(input.tags) ? input.tags : String(input.tags || '').split(',')).map((tag) => String(tag).trim()).filter(Boolean))];
     if (title.length > 80) return fail(response, 400, 'نام حداکثر ۸۰ نویسه باشد.');
     if (tags.length > 8 || tags.some((tag) => tag.length > 24)) return fail(response, 400, 'حداکثر ۸ برچسب، هرکدام تا ۲۴ نویسه مجاز است.');
-    return sendJson(response, 202, await beginJob(configs, offset, subscriptionUrl, message, { checkExit: input.checkExit !== false, serviceIds, protocolIds, securityTypes, transportTypes, title, tags }));
+    const workerLimit = input.workerLimit === undefined ? 0 : Number(input.workerLimit);
+    if (!Number.isInteger(workerLimit) || workerLimit < 0 || workerLimit > MAX_XRAY_WORKERS) return fail(response, 400, `تعداد worker باید بین ۰ تا ${MAX_XRAY_WORKERS} باشد؛ صفر یعنی خودکار.`);
+    return sendJson(response, 202, await beginJob(configs, offset, subscriptionUrl, message, { checkExit: input.checkExit !== false, serviceIds, protocolIds, securityTypes, transportTypes, title, tags, workerLimit }));
   }
   return fail(response, 404, 'این مسیر پیدا نشد.');
 }
