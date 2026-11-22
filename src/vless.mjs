@@ -55,6 +55,17 @@ function decodeBase64(text) {
   return Buffer.from(normalized + '='.repeat((4 - normalized.length % 4) % 4), 'base64').toString('utf8');
 }
 
+function stripRemovedAllowInsecure(value) {
+  if (!value || typeof value !== 'object') return value;
+  if (Array.isArray(value)) return value.map(stripRemovedAllowInsecure);
+  const cleaned = {};
+  for (const [key, child] of Object.entries(value)) {
+    if (key === 'allowInsecure') continue;
+    cleaned[key] = stripRemovedAllowInsecure(child);
+  }
+  return cleaned;
+}
+
 function parseXrayOutbound(outbound, index = 0) {
   if (!outbound || typeof outbound !== 'object') return null;
   const xrayProtocol = String(outbound.protocol || '').toLowerCase();
@@ -85,7 +96,9 @@ function parseXrayOutbound(outbound, index = 0) {
     uuid: user, params: { id:user, encryption:userRecord.security || 'auto', alterId:Number(userRecord.alterId || 0) },
     security: String(stream.security || (protocol === 'wireguard' ? 'WireGuard' : protocol === 'masque' ? 'TLS' : '')),
     transport: protocol === 'wireguard' ? 'WireGuard / UDP' : protocol === 'masque' ? 'MASQUE / HTTP3' : transportLabel(stream.network || 'tcp'),
-    outbound: structuredClone(outbound), index,
+    // Recent Xray releases reject the removed allowInsecure option outright.
+    // Dropping it keeps normal certificate verification enabled.
+    outbound: stripRemovedAllowInsecure(outbound), index,
   };
 }
 
@@ -256,7 +269,7 @@ function buildOutbound(config, tag) {
     return { tag:outboundTag, protocol:'shadowsocks', settings:{ servers:[{ address:config.host, port:config.port, method:q.method, password:q.password }] } };
   }
   if (config.protocol === 'hysteria2') {
-    const streamSettings = { network:'hysteria', security:'tls', tlsSettings:{ serverName:q.sni || config.host, allowInsecure:Boolean(q.insecure) }, hysteriaSettings:{ version:2, auth:q.auth, udpIdleTimeout:60 } };
+    const streamSettings = { network:'hysteria', security:'tls', tlsSettings:{ serverName:q.sni || config.host }, hysteriaSettings:{ version:2, auth:q.auth, udpIdleTimeout:60 } };
     if (q.obfs) {
       if (q.obfs !== 'salamander' || !q.obfsPassword) throw new Error('نوع یا رمز obfuscation این Hysteria2 پشتیبانی نمی‌شود.');
       streamSettings.finalmask = { udp:[{ type:'salamander', settings:{ password:q.obfsPassword } }] };
@@ -270,7 +283,7 @@ function buildOutbound(config, tag) {
   const security = String(config.security || 'tls').toLowerCase();
   const stream = { network, security };
   const serverName = q.sni || config.host;
-  if (security === 'tls') stream.tlsSettings = { serverName, allowInsecure:false, fingerprint:q.fp || 'chrome' };
+  if (security === 'tls') stream.tlsSettings = { serverName, fingerprint:q.fp || 'chrome' };
   else if (security === 'reality') stream.realitySettings = { serverName, fingerprint:q.fp || 'chrome', publicKey:q.pbk || '', shortId:q.sid || '', spiderX:q.spx || '/' };
   else if (security !== 'none') throw new Error('نوع رمزنگاری این کانفیگ پشتیبانی نمی‌شود.');
   if (q.alpn && ['tls','reality'].includes(security)) {
