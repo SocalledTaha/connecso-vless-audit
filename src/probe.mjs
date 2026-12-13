@@ -124,7 +124,7 @@ function xrayStartupError(child, reason = '') {
   const detail = spawnError
     ? `اجرای Xray ممکن نشد (${spawnError.code || spawnError.message}).`
     : output
-      ? output.slice(-500)
+      ? output.slice(-2000)
       : reason || `Xray با ${exit} خارج شد.`;
   const error = new Error(`Xray outbound راه نیفتاد: ${detail}`);
   error.code = 'XRAY_STARTUP';
