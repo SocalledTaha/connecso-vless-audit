@@ -261,7 +261,15 @@ update_panel() {
     fail 'Local project-source changes were found; update cancelled to protect them.'
     return 1
   fi
-  git -c safe.directory="$PROJECT_DIR" -C "$PROJECT_DIR" fetch --prune origin main || { fail 'Could not fetch the GitHub version; panel files were left unchanged.'; return 1; }
+  local git_http_proxy="${VLESS_AUDIT_GIT_PROXY:-}"
+  if [[ -z "$git_http_proxy" ]] && timeout 1 bash -c 'exec 3<>/dev/tcp/127.0.0.1/18711' 2>/dev/null; then
+    git_http_proxy='http://127.0.0.1:18711'
+  fi
+  if [[ -n "$git_http_proxy" ]]; then
+    git -c safe.directory="$PROJECT_DIR" -c "http.proxy=$git_http_proxy" -C "$PROJECT_DIR" fetch --prune origin main || { fail 'Could not fetch the GitHub version through the configured connection; panel files were left unchanged.'; return 1; }
+  else
+    git -c safe.directory="$PROJECT_DIR" -C "$PROJECT_DIR" fetch --prune origin main || { fail 'Could not fetch the GitHub version; panel files were left unchanged.'; return 1; }
+  fi
   local current target backup_ref
   current="$(git -c safe.directory="$PROJECT_DIR" -C "$PROJECT_DIR" rev-parse HEAD)"
   target="$(git -c safe.directory="$PROJECT_DIR" -C "$PROJECT_DIR" rev-parse origin/main)"

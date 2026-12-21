@@ -105,11 +105,47 @@ branch="$(git -C "$PROJECT_DIR" branch --show-current)"
 [[ "$branch" == main ]] || fail "The source checkout is not on the main branch."
 
 stage="fetching GitHub source"
-write_status downloading "" updateDownloading
-git -C "$PROJECT_DIR" fetch --prune origin main >/dev/null 2>&1 || fail "Could not fetch the latest GitHub version."
+git_http_proxy="${VLESS_AUDIT_GIT_PROXY:-}"
+if [[ -z "$git_http_proxy" ]] && timeout 1 bash -c 'exec 3<>/dev/tcp/127.0.0.1/18711' 2>/dev/null; then
+  git_http_proxy="http://127.0.0.1:18711"
+fi
+git_command=(git)
+[[ -z "$git_http_proxy" ]] || git_command+=(-c "http.proxy=$git_http_proxy")
+git_command+=(-C "$PROJECT_DIR")
+run_git() { "${git_command[@]}" "$@"; }
+
+# First ask GitHub for the branch hash. This transfers only a tiny ref response
+# and avoids fetching or reinstalling anything when the panel is already current.
+write_status downloading "" updateCheckingGitHub
+ref_log="$(mktemp /var/lib/vless-audit/github-ref.XXXXXX)"
+ref_exit=0
+timeout --foreground --signal=TERM --kill-after=2s 12s "${git_command[@]}" ls-remote origin refs/heads/main >"$ref_log" 2>&1 || ref_exit=$?
+if (( ref_exit != 0 )); then
+  rm -f -- "$ref_log"
+  if (( ref_exit == 124 || ref_exit == 137 )); then fail "Checking GitHub timed out after 12 seconds; check the server's GitHub connection or proxy and retry."; fi
+  fail "Could not check the latest GitHub version; check the server's GitHub connection or proxy and retry."
+fi
+remote_revision="$(awk 'NR == 1 {print $1; exit}' "$ref_log")"
+rm -f -- "$ref_log"
+[[ "$remote_revision" =~ ^[a-f0-9]{40,64}$ ]] || fail "GitHub did not return a valid main-branch revision."
+current_revision="$(run_git rev-parse HEAD 2>/dev/null)" || fail "Could not read the installed source revision."
+if [[ "$current_revision" != "$remote_revision" ]]; then
+  write_status downloading "" updateDownloading
+  fetch_log="$(mktemp /var/lib/vless-audit/github-fetch.XXXXXX)"
+  fetch_exit=0
+  timeout --foreground --signal=TERM --kill-after=2s 12s "${git_command[@]}" fetch --prune origin main >"$fetch_log" 2>&1 || fetch_exit=$?
+  if (( fetch_exit != 0 )); then
+    fetch_detail="$(tr '\n' ' ' <"$fetch_log" | sed -E 's#(https?://)[^/@ ]+@#\1[redacted]@#g' | cut -c 1-500)"
+    logger -t connecso-panel-update -- "GitHub fetch failed (exit $fetch_exit): $fetch_detail" 2>/dev/null || true
+    rm -f -- "$fetch_log"
+    if (( fetch_exit == 124 || fetch_exit == 137 )); then fail "Downloading the update timed out after 12 seconds; check the server's GitHub connection or proxy and retry."; fi
+    fail "Could not download the latest GitHub version; check the server's GitHub connection or proxy and retry."
+  fi
+  rm -f -- "$fetch_log"
+fi
 [[ -z "$(git -C "$PROJECT_DIR" status --porcelain 2>/dev/null)" ]] || fail "Local source changes were found; update cancelled to protect them."
-current_revision="$(git -C "$PROJECT_DIR" rev-parse HEAD 2>/dev/null)" || fail "Could not read the installed source revision."
-target_revision="$(git -C "$PROJECT_DIR" rev-parse origin/main 2>/dev/null)" || fail "Could not read the GitHub source revision."
+target_revision="$(run_git rev-parse origin/main 2>/dev/null)" || fail "Could not read the GitHub source revision."
+[[ "$target_revision" == "$remote_revision" ]] || fail "The GitHub branch changed during the update; retry to get the latest version."
 if [[ "$current_revision" != "$target_revision" ]]; then
   backup_ref="backup/pre-update-$(date -u +%Y%m%dT%H%M%SZ)"
   git -C "$PROJECT_DIR" update-ref "refs/heads/$backup_ref" "$current_revision" || fail "Could not preserve the previous source revision."
