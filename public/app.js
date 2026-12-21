@@ -128,6 +128,7 @@ function formatAuditError(value) {
   if (!message || state.lang !== 'en') return message;
   message = message.replace(/^Xray outbound راه نیفتاد\s*:\s*/i, `${t('xrayOutboundFailed')}: `)
     .replace(/^نوع سربرگ TCP این کانفیگ پشتیبانی نمی‌شود\.?/i, 'This configuration uses an unsupported TCP header type.')
+    .replace(/^شناسهٔ VMess باید UUID معتبر باشد\.?/i, 'The VMess ID must be a valid UUID.')
     .replace(/^اجرای Xray ممکن نشد/i, t('xrayLaunchFailed'))
     .replace(/^مهلت راه‌اندازی Xray تمام شد\.?/i, `${t('xrayStartupTimeout')}.`)
     .replace(/^Xray با (exit|signal) ([^\s]+) خارج شد\.?/i, (_, kind, code) => `${t('xrayExited', kind, code)}.`)

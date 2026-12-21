@@ -300,7 +300,12 @@ function buildOutbound(config, tag) {
   else if (network === 'xhttp') stream.xhttpSettings = { path:q.path || '/', host:q.host || '', mode:q.mode || 'auto' };
   let settings;
   if (config.protocol === 'vless') settings = { vnext:[{ address:config.host, port:config.port, users:[{ id:config.uuid, encryption:q.encryption || 'none', ...(q.flow ? {flow:q.flow} : {}) }] }] };
-  else if (config.protocol === 'vmess') settings = { vnext:[{ address:config.host, port:config.port, users:[{ id:config.uuid, alterId:Number(q.alterId || 0), security:q.encryption || 'auto' }] }] };
+  else if (config.protocol === 'vmess') {
+    if (!/^[\da-f]{8}-[\da-f]{4}-[\da-f]{4}-[\da-f]{4}-[\da-f]{12}$/i.test(String(config.uuid || ''))) {
+      throw new Error('شناسهٔ VMess باید UUID معتبر باشد.');
+    }
+    settings = { vnext:[{ address:config.host, port:config.port, users:[{ id:config.uuid, alterId:Number(q.alterId || 0), security:q.encryption || 'auto' }] }] };
+  }
   else settings = { servers:[{ address:config.host, port:config.port, password:q.password }] };
   return { tag:outboundTag, protocol:config.protocol, settings, streamSettings:stream };
 }
