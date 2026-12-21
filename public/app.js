@@ -183,6 +183,7 @@ async function api(path, options = {}) {
 }
 const UPDATE_ACTIVE = new Set(['queued','checking','downloading','installing','restarting']);
 const UPDATE_LABELS = { queued:'updateQueued', checking:'updateChecking', downloading:'updateDownloading', installing:'updateInstalling', restarting:'updateRestarting' };
+let updatePollingFast = false;
 function showUpdateStatus(status) {
   const output = $('#update-status');
   const button = $('#update-button');
@@ -197,10 +198,12 @@ function showUpdateStatus(status) {
   const messageKey = status.message || (status.state === 'complete' ? 'updateComplete' : UPDATE_LABELS[status.state]);
   let statusText = status.state === 'failed' ? `${t('updateFailed')}: ${status.error || ''}` : messageKey ? t(messageKey) : t('updateNoHelper');
   if (active && status.stageStartedAt) {
-    const elapsed = Math.max(0, Math.floor((Date.now() - Date.parse(status.stageStartedAt)) / 1000));
-    statusText += ` · ${t('updateElapsed', Math.floor(elapsed / 60), elapsed % 60)}`;
+    const elapsedMs = Math.max(0, Date.now() - Date.parse(status.stageStartedAt));
+    const elapsedSeconds = Math.floor(elapsedMs / 1000);
+    const secondsInMinute = Number(((elapsedMs % 60_000) / 1000).toFixed(1));
+    statusText += ` · ${t('updateElapsed', Math.floor(elapsedSeconds / 60), secondsInMinute)}`;
     const slowAfter = 3;
-    if (elapsed >= slowAfter) statusText += ` · ${t('updateStillWorking')}`;
+    if (elapsedMs >= slowAfter * 1000) statusText += ` · ${t('updateStillWorking')}`;
   }
   $('#update-status-message').textContent = statusText;
   button.disabled = active;
@@ -228,12 +231,13 @@ async function watchUpdate() {
   try {
     const status = await api(`/api/update/status?t=${Date.now()}`);
     showUpdateStatus(status);
-    if (UPDATE_ACTIVE.has(status.state)) { window.setTimeout(watchUpdate, 1800); return; }
+    updatePollingFast = UPDATE_ACTIVE.has(status.state);
+    if (updatePollingFast) { window.setTimeout(watchUpdate, 500); return; }
     if (status.state === 'complete' && status.id && localStorage.getItem('vless-audit-reloaded-update') !== status.id) {
       localStorage.setItem('vless-audit-reloaded-update', status.id);
       window.setTimeout(() => window.location.reload(), 2200);
     }
-  } catch { window.setTimeout(watchUpdate, 1800); }
+  } catch { window.setTimeout(watchUpdate, updatePollingFast ? 500 : 1800); }
 }
 function setBusy(busy, kind = '') { state.busy = busy; state.busyKind = busy ? (kind || 'other') : ''; const replaceable = ['ping-all','audit'].includes(state.busyKind); elements.start.disabled = busy && !replaceable; elements.start.querySelector('span:first-child').textContent = busy && !replaceable ? t('busy') : t('start'); }
 function setProgress(job, detail = '') {
