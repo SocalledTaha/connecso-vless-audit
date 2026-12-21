@@ -418,7 +418,7 @@ ReadWritePaths=$DATA_DIR /tmp
 RestrictSUIDSGID=true
 LockPersonality=true
 RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
-TasksMax=128
+TasksMax=512
 LimitNOFILE=8192
 [Install]
 WantedBy=multi-user.target
