@@ -289,7 +289,11 @@ function buildOutbound(config, tag) {
   if (q.alpn && ['tls','reality'].includes(security)) {
     stream[security === 'reality' ? 'realitySettings' : 'tlsSettings'].alpn = String(q.alpn).split(',');
   }
-  if (network === 'tcp') stream.tcpSettings = { header:{ type:q.headerType || 'none' } };
+  if (network === 'tcp') {
+    const headerType = String(q.headerType || 'none').trim().toLowerCase();
+    if (!['none', 'http'].includes(headerType)) throw new Error('نوع سربرگ TCP این کانفیگ پشتیبانی نمی‌شود.');
+    stream.tcpSettings = { header:{ type:headerType } };
+  }
   else if (network === 'ws') stream.wsSettings = { path:q.path || '/', headers:q.host ? { Host:q.host } : {} };
   else if (network === 'grpc') stream.grpcSettings = { serviceName:q.serviceName || q.path || '', authority:q.authority || '' };
   else if (network === 'httpupgrade') stream.httpupgradeSettings = { path:q.path || '/', host:q.host || '' };

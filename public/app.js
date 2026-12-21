@@ -127,6 +127,7 @@ function formatAuditError(value) {
   let message = String(value || '').trim();
   if (!message || state.lang !== 'en') return message;
   message = message.replace(/^Xray outbound راه نیفتاد\s*:\s*/i, `${t('xrayOutboundFailed')}: `)
+    .replace(/^نوع سربرگ TCP این کانفیگ پشتیبانی نمی‌شود\.?/i, 'This configuration uses an unsupported TCP header type.')
     .replace(/^اجرای Xray ممکن نشد/i, t('xrayLaunchFailed'))
     .replace(/^مهلت راه‌اندازی Xray تمام شد\.?/i, `${t('xrayStartupTimeout')}.`)
     .replace(/^Xray با (exit|signal) ([^\s]+) خارج شد\.?/i, (_, kind, code) => `${t('xrayExited', kind, code)}.`)
