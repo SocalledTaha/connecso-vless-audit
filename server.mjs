@@ -811,7 +811,7 @@ async function route(request, response) {
       const status = JSON.parse(await readFile(UPDATE_STATUS, 'utf8'));
       const active = ['queued','checking','downloading','installing','restarting'].includes(status.state);
       const updatedAt = Date.parse(status.updatedAt || '');
-      if (active && Number.isFinite(updatedAt) && Date.now() - updatedAt > 30_000) {
+      if (active && Number.isFinite(updatedAt) && Date.now() - updatedAt > 10_000) {
         try { await execFileAsync('/usr/bin/systemctl', ['is-active', '--quiet', 'vless-audit-self-update.service'], { timeout: 3000 }); }
         catch {
           status.state = 'failed';

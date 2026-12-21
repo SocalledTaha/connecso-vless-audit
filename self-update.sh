@@ -124,10 +124,10 @@ run_git() { "${git_command[@]}" "$@"; }
 write_status downloading "" updateCheckingGitHub
 ref_log="$(mktemp /var/lib/vless-audit/github-ref.XXXXXX)"
 ref_exit=0
-timeout --foreground --signal=TERM --kill-after=2s 12s "${git_command[@]}" ls-remote origin refs/heads/main >"$ref_log" 2>&1 || ref_exit=$?
+timeout --foreground --signal=TERM --kill-after=1s 3s "${git_command[@]}" ls-remote origin refs/heads/main >"$ref_log" 2>&1 || ref_exit=$?
 if (( ref_exit != 0 )); then
   rm -f -- "$ref_log"
-  if (( ref_exit == 124 || ref_exit == 137 )); then fail "Checking GitHub timed out after 12 seconds; check the server's GitHub connection or proxy and retry."; fi
+  if (( ref_exit == 124 || ref_exit == 137 )); then fail "Checking GitHub timed out after 3 seconds; check the server's GitHub connection or proxy and retry."; fi
   fail "Could not check the latest GitHub version; check the server's GitHub connection or proxy and retry."
 fi
 remote_revision="$(awk 'NR == 1 {print $1; exit}' "$ref_log")"
@@ -138,12 +138,12 @@ if [[ "$current_revision" != "$remote_revision" ]]; then
   write_status downloading "" updateDownloading
   fetch_log="$(mktemp /var/lib/vless-audit/github-fetch.XXXXXX)"
   fetch_exit=0
-  timeout --foreground --signal=TERM --kill-after=2s 12s "${git_command[@]}" fetch --prune origin main >"$fetch_log" 2>&1 || fetch_exit=$?
+  timeout --foreground --signal=TERM --kill-after=1s 3s "${git_command[@]}" fetch --prune origin main >"$fetch_log" 2>&1 || fetch_exit=$?
   if (( fetch_exit != 0 )); then
     fetch_detail="$(tr '\n' ' ' <"$fetch_log" | sed -E 's#(https?://)[^/@ ]+@#\1[redacted]@#g' | cut -c 1-500)"
     logger -t connecso-panel-update -- "GitHub fetch failed (exit $fetch_exit): $fetch_detail" 2>/dev/null || true
     rm -f -- "$fetch_log"
-    if (( fetch_exit == 124 || fetch_exit == 137 )); then fail "Downloading the update timed out after 12 seconds; check the server's GitHub connection or proxy and retry."; fi
+    if (( fetch_exit == 124 || fetch_exit == 137 )); then fail "Downloading the update timed out after 3 seconds; check the server's GitHub connection or proxy and retry."; fi
     fail "Could not download the latest GitHub version; check the server's GitHub connection or proxy and retry."
   fi
   rm -f -- "$fetch_log"
@@ -195,7 +195,7 @@ NPM_BIN="$(dirname -- "$NODE_BIN")/npm"
 [[ -x "$NPM_BIN" ]] || NPM_BIN="$(command -v npm || true)"
 [[ -n "$NPM_BIN" ]] || fail "npm is required to install the local GeoIP reader."
 if command -v timeout >/dev/null 2>&1; then
-  timeout --foreground --signal=TERM --kill-after=10s 240s \
+  timeout --foreground --signal=TERM --kill-after=2s 45s \
     "$NODE_BIN" "$NPM_BIN" ci --prefix "$APP_DIR" --omit=dev --ignore-scripts --no-audit --no-fund --fetch-retries=1 --fetch-timeout=90000 &
 else
   "$NODE_BIN" "$NPM_BIN" ci --prefix "$APP_DIR" --omit=dev --ignore-scripts --no-audit --no-fund --fetch-retries=1 --fetch-timeout=90000 &
@@ -217,7 +217,7 @@ if (( npm_exit != 0 )); then
   tar -C "$APP_DIR" -xzf "$backup"
   rm -f -- "$backup"
   if (( npm_exit == 124 || npm_exit == 137 )); then
-    fail "Dependency installation exceeded 4 minutes; the previous panel files were restored. Check access to registry.npmjs.org and retry."
+    fail "Dependency installation exceeded 45 seconds; the previous panel files were restored. Check access to registry.npmjs.org and retry."
   fi
   fail "Could not install the panel's GeoIP reader; the previous files were restored."
 fi
