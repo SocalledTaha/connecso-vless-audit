@@ -15,6 +15,7 @@ const ROOT = path.dirname(fileURLToPath(import.meta.url));
 const PUBLIC = path.join(ROOT, 'public');
 const RESULTS = process.env.RESULTS_DIR || '/opt/vless-audit/results';
 const SUBSCRIPTIONS = path.join(RESULTS, 'subscriptions');
+const SESSIONS_FILE = path.join(RESULTS, 'sessions.json');
 const UPDATE_REQUEST = path.join(RESULTS, 'update-request.json');
 const UPDATE_STATUS = path.join(RESULTS, 'update-status.json');
 const CERT = process.env.CERT_FILE || '/etc/vless-audit/server.crt';
@@ -84,6 +85,23 @@ const interactiveTasks = new Map();
 const sessions = new Map();
 
 if (!PASSWORD) throw new Error('PANEL_PASSWORD تنظیم نشده است.');
+const sessionPasswordFingerprint = crypto.createHash('sha256').update(PASSWORD).digest('hex');
+try {
+  const saved = JSON.parse(await readFile(SESSIONS_FILE, 'utf8'));
+  if (saved.passwordFingerprint === sessionPasswordFingerprint && Array.isArray(saved.sessions)) {
+    for (const [id, expires] of saved.sessions) {
+      if (typeof id === 'string' && /^[A-Za-z0-9_-]{32,64}$/.test(id) && Number.isFinite(expires) && expires > Date.now()) sessions.set(id, expires);
+    }
+  }
+} catch {}
+
+async function saveSessions() {
+  const temporary = `${SESSIONS_FILE}.${process.pid}.${crypto.randomBytes(6).toString('hex')}.tmp`;
+  const entries = [...sessions].filter(([, expires]) => expires > Date.now());
+  await writeFile(temporary, JSON.stringify({ passwordFingerprint: sessionPasswordFingerprint, sessions: entries }), { mode: 0o600, flag: 'wx' });
+  await chmod(temporary, 0o600);
+  await rename(temporary, SESSIONS_FILE);
+}
 
 function authorized(request) {
   const cookie = request.headers.cookie || '';
@@ -774,6 +792,7 @@ async function route(request, response) {
     const remember = form.get('remember') === '1';
     const maxAge = remember ? 30 * 24 * 60 * 60 : 12 * 60 * 60;
     sessions.set(sessionId, Date.now() + maxAge * 1000);
+    await saveSessions();
     const cookie = `vless_audit_session=${sessionId}; Path=/; Max-Age=${maxAge}; HttpOnly; Secure; SameSite=Strict`;
     return redirect(response, '/', { 'Set-Cookie': cookie });
   }
@@ -796,17 +815,11 @@ async function route(request, response) {
     return;
   }
 
-  if (!authorized(request)) {
-    if (request.method === 'GET' && !url.pathname.startsWith('/api/')) return redirect(response, '/login');
-    return fail(response, 401, 'برای ادامه وارد پنل شو.');
-  }
-  if (request.method === 'POST' && url.pathname === '/api/logout') {
-    const cookie = request.headers.cookie || '';
-    const sessionId = cookie.split(';').map((part) => part.trim()).find((part) => part.startsWith('vless_audit_session='))?.slice('vless_audit_session='.length);
-    if (sessionId) sessions.delete(sessionId);
-    return redirect(response, '/login', { 'Set-Cookie': 'vless_audit_session=; Path=/; Max-Age=0; HttpOnly; Secure; SameSite=Strict' });
-  }
+  // The panel restarts at the end of an update, which clears in-memory login
+  // sessions. Allow the browser to read only sanitized update progress so it
+  // can observe completion and reload back into the authenticated panel.
   if (request.method === 'GET' && url.pathname === '/api/update/status') {
+    const isAuthenticated = authorized(request);
     try {
       const status = JSON.parse(await readFile(UPDATE_STATUS, 'utf8'));
       const active = ['queued','checking','downloading','installing','restarting'].includes(status.state);
@@ -821,9 +834,24 @@ async function route(request, response) {
           await writeFile(UPDATE_STATUS, JSON.stringify(status), { mode: 0o640 }).catch(() => {});
         }
       }
-      return sendJson(response, 200, status);
+      if (isAuthenticated) return sendJson(response, 200, status);
+      const publicStatus = { id: status.id, state: status.state, message: status.message, stageStartedAt: status.stageStartedAt, updatedAt: status.updatedAt };
+      if (status.state === 'failed') publicStatus.error = 'The update did not finish. Sign in to view details.';
+      return sendJson(response, 200, publicStatus);
     }
     catch (error) { if (error.code === 'ENOENT') return sendJson(response, 200, { state: 'idle' }); throw error; }
+  }
+
+  if (!authorized(request)) {
+    if (request.method === 'GET' && !url.pathname.startsWith('/api/')) return redirect(response, '/login');
+    return fail(response, 401, 'برای ادامه وارد پنل شو.');
+  }
+  if (request.method === 'POST' && url.pathname === '/api/logout') {
+    const cookie = request.headers.cookie || '';
+    const sessionId = cookie.split(';').map((part) => part.trim()).find((part) => part.startsWith('vless_audit_session='))?.slice('vless_audit_session='.length);
+    if (sessionId) sessions.delete(sessionId);
+    await saveSessions();
+    return redirect(response, '/login', { 'Set-Cookie': 'vless_audit_session=; Path=/; Max-Age=0; HttpOnly; Secure; SameSite=Strict' });
   }
   const resumeMatch = url.pathname.match(/^\/api\/jobs\/([A-Za-z0-9_-]+)\/resume$/);
   if (request.method === 'POST' && resumeMatch) {
