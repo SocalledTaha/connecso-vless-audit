@@ -29,7 +29,6 @@ const AUTO_BATCH_SIZE = 10;
 const MAX_ROUTES_PER_XRAY = 10;
 const MAX_XRAY_WORKERS = 10;
 const PING_ALL_BATCH_SIZE = 5;
-const MAX_CONFIGS_PER_AUDIT = 2500;
 const SUPPORTED_PROTOCOL_IDS = new Set(['vless','vmess','trojan','shadowsocks','hysteria2','wireguard','masque']);
 const SUPPORTED_SECURITY_TYPES = new Set(['tls','reality','none','other']);
 const SUPPORTED_TRANSPORT_TYPES = new Set(['tcp','ws','grpc','xhttp','httpupgrade','http2','kcp','hysteria2','quic','wireguard','masque','tcpudp','other']);
@@ -254,7 +253,7 @@ function summary(job) {
 }
 
 async function beginJob(configs, offset, subscriptionUrl = '', message = '', scanOptions = {}) {
-  const selected = configs.slice(offset, offset + MAX_CONFIGS_PER_AUDIT);
+  const selected = configs.slice(offset);
   const id = crypto.randomBytes(9).toString('base64url');
   const job = {
     id,
@@ -336,8 +335,7 @@ async function resumeJob(job) {
   let configs = Array.isArray(job.scanConfigs) && job.scanConfigs.length ? job.scanConfigs : null;
   if (!configs && job.subscriptionUrl) {
     const text = await fetchSubscription(job.subscriptionUrl);
-    configs = filterConfigs(parseSubscription(text), job)
-      .slice(job.offset || 0, (job.offset || 0) + MAX_CONFIGS_PER_AUDIT);
+    configs = filterConfigs(parseSubscription(text), job).slice(job.offset || 0);
   }
   if (!configs?.length) throw new Error('دادهٔ لازم برای ادامهٔ این بررسی در سابقه پیدا نشد.');
   job.scanConfigs = configs;
@@ -516,8 +514,7 @@ async function resumePendingJobs() {
     if ((!configs || !configs.length) && job.subscriptionUrl) {
       try {
         const text = await fetchSubscription(job.subscriptionUrl);
-        configs = filterConfigs(parseSubscription(text), job)
-          .slice(job.offset || 0, (job.offset || 0) + MAX_CONFIGS_PER_AUDIT);
+        configs = filterConfigs(parseSubscription(text), job).slice(job.offset || 0);
         job.scanConfigs = configs;
         job.total = configs.length;
         job.done = Math.min(Number(job.done) || 0, configs.length);
@@ -1006,7 +1003,7 @@ async function route(request, response) {
     try { input = JSON.parse(await readBody(request)); }
     catch (error) { return fail(response, error.status || 400, error.message || 'Invalid request.'); }
     const uris = [...new Set(Array.isArray(input.uris) ? input.uris.map((uri) => String(uri)) : [])];
-    if (!uris.length || uris.length > MAX_CONFIGS_PER_AUDIT) return fail(response, 400, `Provide between 1 and ${MAX_CONFIGS_PER_AUDIT} routes.`);
+    if (!uris.length) return fail(response, 400, 'Provide at least one route.');
     const selected = [];
     for (const uri of uris) {
       const item = job.results.find((result) => result.ok && result.uri === uri);
