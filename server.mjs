@@ -332,21 +332,25 @@ function launchAudit(job, configs) {
   });
 }
 
+async function repairJobCountries(job) {
+  if (!job.finished) return;
+  const missing = job.results.filter((item) => item.ip && (!item.country || !item.countryCode));
+  if (!missing.length) return;
+  const countries = await geoMap(missing.map((item) => item.ip));
+  let changed = false;
+  for (const item of missing) {
+    const location = countries[item.ip];
+    if (!location) continue;
+    item.country = typeof location === 'string' ? location : location.country || item.country || '';
+    item.countryCode = typeof location === 'object' ? location.countryCode || item.countryCode || '' : item.countryCode || '';
+    changed = true;
+  }
+  if (changed) await saveJob(RESULTS, job);
+}
+
 async function repairSavedCountries() {
   for (const job of jobs.values()) {
-    if (!job.finished) continue;
-    const missing = job.results.filter((item) => item.ip && (!item.country || !item.countryCode));
-    if (!missing.length) continue;
-    const countries = await geoMap(missing.map((item) => item.ip));
-    let changed = false;
-    for (const item of missing) {
-      const location = countries[item.ip];
-      if (!location) continue;
-      item.country = typeof location === 'string' ? location : location.country || item.country || '';
-      item.countryCode = typeof location === 'object' ? location.countryCode || item.countryCode || '' : item.countryCode || '';
-      changed = true;
-    }
-    if (changed) await saveJob(RESULTS, job);
+    await repairJobCountries(job);
   }
 }
 
@@ -382,25 +386,10 @@ async function runJob(job, configs, operation = null, workerLimitOverride = null
   job.error = '';
   job.interrupted = false;
   try {
-    const addresses = [];
-    for (const config of configs) {
-      if (signal?.aborted) throw signal.reason || new Error('بررسی لغو شد.');
-      try {
-        addresses.push(...await publicAddresses(config.host));
-      } catch {}
-    }
-    const countries = await geoMap(addresses);
-    if (signal?.aborted) throw signal.reason || new Error('بررسی لغو شد.');
-    let countryRepairChanged = false;
-    for (const item of job.results) {
-      if (!item.ip || (item.country && item.countryCode)) continue;
-      const location = countries[item.ip];
-      if (!location) continue;
-      item.country = typeof location === 'string' ? location : location.country || item.country || '';
-      item.countryCode = typeof location === 'object' ? location.countryCode || item.countryCode || '' : item.countryCode || '';
-      countryRepairChanged = true;
-    }
-    if (countryRepairChanged) await saveJob(RESULTS, job);
+    // Resolve route hosts inside each worker batch. A serial, whole-scan DNS
+    // preflight can hold large scans here for minutes before a worker appears.
+    // Country labels are repaired after the scan so they never delay startup.
+    const countries = {};
     const batchSize = AUTO_BATCH_SIZE;
     const checked = new Set(Array.isArray(job.checkedIndexes)
       ? job.checkedIndexes.filter((index) => Number.isInteger(index) && index >= 0 && index < configs.length)
@@ -509,6 +498,7 @@ async function runJob(job, configs, operation = null, workerLimitOverride = null
     activeJob = null;
   }
   await saveJob(RESULTS, job);
+  repairJobCountries(job).catch((error) => console.error('audit country repair failed:', job.id, error.message));
   if (job.done >= job.total) {
     job.scanConfigs = null;
     await unlink(path.join(RESULTS, `${job.id}.scan.json`)).catch(() => {});
