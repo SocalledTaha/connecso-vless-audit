@@ -29,9 +29,11 @@ status_written=0
 
 write_status() {
   local state="$1" error="${2:-}" message="${3:-}" temp="$STATUS.tmp"
+  local new_stage=0
   if [[ "$message" != "$last_message" || -z "$stage_started_at" ]]; then
     stage_started_at="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
     last_message="$message"
+    new_stage=1
   fi
   python3 - "$request_id" "$state" "$error" "$message" "$stage_started_at" > "$temp" <<'PY'
 import datetime,json,sys
@@ -40,6 +42,9 @@ PY
   chown "$APP_NAME:$APP_NAME" "$temp"
   chmod 0640 "$temp"
   mv -f -- "$temp" "$STATUS"
+  if (( new_stage )) && [[ -n "$message" ]]; then
+    logger -t connecso-panel-update -- "Update stage: $message" 2>/dev/null || true
+  fi
 }
 fail() { status_written=1; write_status failed "$1" updateFailed; exit 1; }
 stop_heartbeat() {
