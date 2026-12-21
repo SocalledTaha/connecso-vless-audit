@@ -28,7 +28,8 @@ const execFileAsync = promisify(execFile);
 const CHUNK_SIZE = 100;
 const AUTO_BATCH_SIZE = 10;
 const MAX_ROUTES_PER_XRAY = 10;
-const MAX_XRAY_WORKERS = 10;
+const MAX_XRAY_WORKERS = 20;
+const MAX_CONCURRENT_ROUTE_CHECKS = 100;
 const PING_ALL_BATCH_SIZE = 5;
 const SUPPORTED_PROTOCOL_IDS = new Set(['vless','vmess','trojan','shadowsocks','hysteria2','wireguard','masque']);
 const SUPPORTED_SECURITY_TYPES = new Set(['tls','reality','none','other']);
@@ -374,8 +375,10 @@ async function resumeJob(job) {
   return summary(job);
 }
 
-async function runJob(job, configs, operation = null) {
+async function runJob(job, configs, operation = null, workerLimitOverride = null) {
   const signal = operation?.controller.signal;
+  const configuredWorkerLimit = Number(job.workerLimit) > 0 ? Math.min(MAX_XRAY_WORKERS, Number(job.workerLimit)) : MAX_XRAY_WORKERS;
+  const requestedWorkerLimit = Number(workerLimitOverride) > 0 ? Math.min(configuredWorkerLimit, Number(workerLimitOverride)) : configuredWorkerLimit;
   job.error = '';
   job.interrupted = false;
   try {
@@ -407,7 +410,6 @@ async function runJob(job, configs, operation = null) {
     const liveChecked = new Set(checked);
     job.progressDone = liveChecked.size;
     const remaining = configs.map((config, index) => ({ config, index })).filter((item) => !checked.has(item.index));
-    const workerLimit = Number(job.workerLimit) > 0 ? Math.min(MAX_XRAY_WORKERS, Number(job.workerLimit)) : MAX_XRAY_WORKERS;
     let saveQueue = Promise.resolve();
     const persistBatch = (batchResults, indexes) => {
       saveQueue = saveQueue.then(async () => {
@@ -429,7 +431,7 @@ async function runJob(job, configs, operation = null) {
       const workerPlan = await recommendedXrayWorkerPlan();
       const plannedWorkers = waveIndex === 0 ? 1 : workerPlan.count;
       const batchCount = Math.ceil((remaining.length - cursor) / batchSize);
-      const workerCount = Math.max(1, Math.min(plannedWorkers, workerLimit, batchCount));
+      const workerCount = Math.max(1, Math.min(plannedWorkers, requestedWorkerLimit, batchCount));
       const wave = remaining.slice(cursor, cursor + batchSize * workerCount);
       const batches = Array.from({ length: workerCount }, (_, index) => wave.slice(index * batchSize, (index + 1) * batchSize)).filter((items) => items.length);
       job.workerCount = workerCount;
@@ -440,7 +442,7 @@ async function runJob(job, configs, operation = null) {
         const results = await testBatch(batch.map((item) => item.config), countries, {
           checkExit: false,
           serviceIds: [],
-          concurrency: Math.min(batch.length, MAX_ROUTES_PER_XRAY),
+          concurrency: Math.max(1, Math.min(batch.length, MAX_ROUTES_PER_XRAY, Math.floor(MAX_CONCURRENT_ROUTE_CHECKS / workerCount))),
           signal,
           throwBatchErrors: true,
           onXrayReady: (routeCount) => {
@@ -483,9 +485,10 @@ async function runJob(job, configs, operation = null) {
     }
     job.error = error.message || 'بررسی با خطا روبه‌رو شد.';
     console.error('audit job failed:', job.id, job.error);
+    let retryWorkerLimit = requestedWorkerLimit;
     if (error.code === 'XRAY_STARTUP' && Number(job.workerCount) > 1) {
-      job.workerLimit = Math.max(1, Number(job.workerCount) - 1);
-      console.warn(`Audit ${job.id}: reducing Xray worker limit to ${job.workerLimit} after a worker startup failure.`);
+      retryWorkerLimit = Math.max(1, Math.min(requestedWorkerLimit, Number(job.workerCount) - 1));
+      console.warn(`Audit ${job.id}: retrying with a temporary Xray worker limit of ${retryWorkerLimit} after a worker startup failure.`);
     }
     if (job.done < job.total && Number(job.recoveryRetries || 0) < MAX_RECOVERY_RETRIES) {
       job.recoveryRetries = Number(job.recoveryRetries || 0) + 1;
@@ -493,7 +496,7 @@ async function runJob(job, configs, operation = null) {
       job.interrupted = false;
       await saveJob(RESULTS, job).catch((saveError) => console.error('could not save interrupted audit:', saveError.message));
       await new Promise((resolve) => setTimeout(resolve, 1200));
-      return runJob(job, configs, operation);
+      return runJob(job, configs, operation, retryWorkerLimit);
     }
   }
   job.finished = true;

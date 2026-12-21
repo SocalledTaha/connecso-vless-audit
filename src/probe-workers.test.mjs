@@ -17,7 +17,7 @@ test('worker plan stays at one worker when the host is under memory pressure', (
   assert.equal(plan.count, 1);
 });
 
-test('worker plan never exceeds the supported ten independent Xray processes', () => {
+test('worker plan never exceeds the supported twenty independent Xray processes', () => {
   const plan = calculateXrayWorkerPlan(8 * GiB, 16 * GiB);
-  assert.equal(plan.count, 10);
+  assert.equal(plan.count, 20);
 });

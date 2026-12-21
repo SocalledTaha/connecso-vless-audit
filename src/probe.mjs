@@ -21,12 +21,14 @@ const XRAY = process.env.XRAY_BIN || '/usr/local/x-ui/bin/xray-linux-amd64';
 const RTT_TARGET = 'https://www.youtube.com/generate_204';
 const GEO_DB_PATH = process.env.GEOIP_DB_FILE || path.join(path.dirname(process.env.RESULTS_DIR || '/opt/vless-audit/results'), 'geo', 'dbip-country-lite.mmdb');
 const GEO_DB_MAX_AGE = 35 * 24 * 60 * 60 * 1000;
-const MAX_XRAY_WORKERS = 10;
+const MAX_XRAY_WORKERS = 20;
+const ESTIMATED_TASKS_PER_XRAY_WORKER = 20;
+const RESERVED_SERVICE_TASKS = 32;
 let geoReader = null;
 let geoReaderPromise = null;
 let observedXrayPeakRssBytes = 0;
 
-export function calculateXrayWorkerPlan(availableBytes, _totalBytes, measuredXrayRssBytes = observedXrayPeakRssBytes) {
+export function calculateXrayWorkerPlan(availableBytes, _totalBytes, measuredXrayRssBytes = observedXrayPeakRssBytes, availableTaskSlots = Infinity) {
   const MiB = 1024 * 1024;
   const available = Math.max(0, Number(availableBytes) || 0);
   const reserved = 200 * MiB;
@@ -36,19 +38,25 @@ export function calculateXrayWorkerPlan(availableBytes, _totalBytes, measuredXra
   const budgetPerWorker = measured > 0 ? Math.max(64 * MiB, Math.ceil(measured * 1.5)) : 128 * MiB;
   // One baseline worker is always allowed; the 200 MiB reserve only limits
   // additional workers and must never block the initial scan.
-  const count = Math.max(1, Math.min(MAX_XRAY_WORKERS, Math.floor(Math.max(0, available - reserved) / budgetPerWorker)));
+  const memoryWorkers = Math.floor(Math.max(0, available - reserved) / budgetPerWorker);
+  const taskWorkers = Number.isFinite(availableTaskSlots)
+    ? Math.floor(Math.max(0, availableTaskSlots - RESERVED_SERVICE_TASKS) / ESTIMATED_TASKS_PER_XRAY_WORKER)
+    : MAX_XRAY_WORKERS;
+  const count = Math.max(1, Math.min(MAX_XRAY_WORKERS, memoryWorkers, taskWorkers));
   return {
     count,
     availableMiB: Math.round(available / MiB),
     reserveMiB: Math.round(reserved / MiB),
     workerBudgetMiB: Math.round(budgetPerWorker / MiB),
     measuredWorkerMiB: measured ? Math.round(measured / MiB) : 0,
+    availableTaskSlots: Number.isFinite(availableTaskSlots) ? Math.max(0, Math.floor(availableTaskSlots)) : null,
   };
 }
 
 export async function recommendedXrayWorkerPlan() {
   let available = os.freemem();
   let total = os.totalmem();
+  let availableTaskSlots = Infinity;
   try {
     const memoryInfo = await readFile('/proc/meminfo', 'utf8');
     const match = memoryInfo.match(/^MemAvailable:\s+(\d+)\s+kB$/m);
@@ -80,7 +88,38 @@ export async function recommendedXrayWorkerPlan() {
       }
     } catch {}
   }
-  return calculateXrayWorkerPlan(available, total);
+  try {
+    const membership = await readFile('/proc/self/cgroup', 'utf8');
+    const unifiedPath = membership.match(/^\d+::(.+)$/m)?.[1];
+    const legacyPath = membership.match(/^\d+:([^:]*\bpids\b[^:]*):(.+)$/m)?.[2];
+    const cgroupPath = unifiedPath
+      ? path.join('/sys/fs/cgroup', unifiedPath.replace(/^\/+/, ''))
+      : legacyPath
+        ? path.join('/sys/fs/cgroup/pids', legacyPath.replace(/^\/+/, ''))
+        : '/sys/fs/cgroup';
+    const [maxText, currentText] = await Promise.all([
+      readFile(path.join(cgroupPath, 'pids.max'), 'utf8'),
+      readFile(path.join(cgroupPath, 'pids.current'), 'utf8'),
+    ]);
+    const limit = Number(maxText.trim());
+    const current = Number(currentText.trim());
+    if (Number.isFinite(limit) && limit > 0 && Number.isFinite(current)) {
+      availableTaskSlots = Math.max(0, limit - current);
+    }
+  } catch {
+    try {
+      const [maxText, currentText] = await Promise.all([
+        readFile('/sys/fs/cgroup/pids/pids.max', 'utf8'),
+        readFile('/sys/fs/cgroup/pids/pids.current', 'utf8'),
+      ]);
+      const limit = Number(maxText.trim());
+      const current = Number(currentText.trim());
+      if (Number.isFinite(limit) && limit > 0 && Number.isFinite(current)) {
+        availableTaskSlots = Math.max(0, limit - current);
+      }
+    } catch {}
+  }
+  return calculateXrayWorkerPlan(available, total, observedXrayPeakRssBytes, availableTaskSlots);
 }
 
 export async function recommendedXrayWorkers() {
