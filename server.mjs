@@ -961,7 +961,7 @@ async function route(request, response) {
   // Used by the installer and external health monitors; it must not require
   // an interactive browser session.
   if (request.method === 'GET' && url.pathname === '/api/health') {
-    return sendJson(response, 200, { ok: true, service: 'Connecso Outbound Audit', version: '2.1' });
+    return sendJson(response, 200, { ok: true, service: 'Connecso Outbound Audit', version: '2.1', privateTaggedCopy: CODEX_COLLECTION_ENABLED });
   }
 
   const publicSubMatch = url.pathname.match(/^\/sub\/([A-Za-z0-9_-]{32})$/);
@@ -1222,6 +1222,35 @@ async function route(request, response) {
     }
     const task = startInteractiveTask('ping-all', job, selected[0].item, selected[0].config, { entries: selected });
     return task ? sendJson(response, 202, interactiveSummary(task)) : fail(response, 409, 'یک بررسی تعاملی دیگر در حال اجراست.');
+  }
+  const taggedCopy = url.pathname.match(/^\/api\/jobs\/([A-Za-z0-9_-]+)\/results\/tagged-copy$/);
+  if (request.method === 'POST' && taggedCopy) {
+    if (!CODEX_COLLECTION_ENABLED) return fail(response, 404, 'Not found.');
+    const job = jobs.get(taggedCopy[1]);
+    if (!job) return fail(response, 404, 'Audit not found.');
+    let input;
+    try { input = JSON.parse(await readBody(request)); }
+    catch { return fail(response, 400, 'Invalid request.'); }
+    const item = job.results.find((entry) => entry.ok && entry.uri === input.uri);
+    if (!item) return fail(response, 404, 'Route not found.');
+    const code = item.exit && item.exitCountryCode || item.countryCode || '';
+    const country = /^[A-Z]{2}$/.test(code) ? new Intl.DisplayNames(['en'], { type:'region' }).of(code) : 'Unknown';
+    const flag = /^[A-Z]{2}$/.test(code) ? String.fromCodePoint(...[...code].map((c) => 127397 + c.charCodeAt(0))) : '🌐';
+    const asn = item.endpointNetwork?.asn || 'ASN-unknown';
+    const ms = item.pingCheck?.endpointConnectMs ?? item.endpointConnectMs;
+    const ping = Number.isFinite(ms) ? Math.round(ms) + 'ms' : 'TCP-unknown';
+    if (!item.copyNumber) item.copyNumber = crypto.randomInt(1000, 10000);
+    const tag = [flag, country, asn, ping, String(item.copyNumber)].join(' ');
+    let uri;
+    if (item.uri.startsWith('xray-json:')) {
+      const outbound = JSON.parse(decodeURIComponent(item.uri.slice('xray-json:'.length)));
+      outbound.tag = tag;
+      uri = 'xray-json:' + encodeURIComponent(JSON.stringify(outbound));
+    } else {
+      uri = item.uri.split('#')[0] + '#' + encodeURIComponent(tag);
+    }
+    await saveJob(RESULTS, job);
+    return sendJson(response, 200, { uri, tag });
   }
   const identityAction = url.pathname.match(/^\/api\/jobs\/([A-Za-z0-9_-]+)\/results\/identity$/);
   if (request.method === 'POST' && identityAction) {
