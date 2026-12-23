@@ -1,5 +1,5 @@
 import dns from 'node:dns/promises';
-import { createServer, connect } from 'node:net';
+import { createServer, connect, isIP } from 'node:net';
 import { spawn, execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { mkdtemp, rm, writeFile, readFile } from 'node:fs/promises';
@@ -238,6 +238,52 @@ export async function geoMap(addresses) {
   return countries;
 }
 
+// Team Cymru maps an observed IP to its BGP origin and registered AS name.
+export async function lookupNetwork(address) {
+  const version = isIP(address || '');
+  if (!version || !isPublicAddress(address)) return null;
+  let reversed;
+  if (version === 4) reversed = address.split('.').reverse().join('.');
+  else {
+    let value = address.toLowerCase();
+    if (value.includes('.')) {
+      const split = value.lastIndexOf(':');
+      const octets = value.slice(split + 1).split('.').map(Number);
+      value = value.slice(0, split + 1) + ((octets[0] << 8) | octets[1]).toString(16) + ':' + ((octets[2] << 8) | octets[3]).toString(16);
+    }
+    const halves = value.split('::');
+    const left = halves[0] ? halves[0].split(':') : [];
+    const right = halves[1] ? halves[1].split(':') : [];
+    const groups = halves.length === 2 ? [...left, ...Array(8 - left.length - right.length).fill('0'), ...right] : left;
+    reversed = groups.map((group) => group.padStart(4, '0')).join('').split('').reverse().join('.');
+  }
+  try {
+    const resolver = new dns.Resolver({ timeout: 2500, tries: 1 });
+    const origin = await resolver.resolveTxt(reversed + (version === 4 ? '.origin.asn.cymru.com' : '.origin6.asn.cymru.com'));
+    const fields = origin[0].join('').split('|').map((field) => field.trim());
+    const asn = fields[0].split(' ')[0];
+    if (!/^\d+$/.test(asn)) return null;
+    const names = await resolver.resolveTxt('AS' + asn + '.asn.cymru.com').catch(() => []);
+    const name = names[0]?.join('').split('|')[4]?.trim() || '';
+    return { asn: 'AS' + asn, organization: name };
+  } catch { return null; }
+}
+
+export async function inspectRouteIdentity(config, countries = {}, signal) {
+  const session = await openProbeSession(config, countries, { signal });
+  try {
+    const result = await session.route({ checkExit:true, checkServices:false, signal });
+    const exit = isIP(result.exit || '') && isPublicAddress(result.exit) ? result.exit : '';
+    const location = exit ? (await geoMap([exit]))[exit] || {} : {};
+    const [exitNetwork, endpointNetwork] = await Promise.all([
+      exit ? lookupNetwork(exit) : null,
+      lookupNetwork(session.base.ip),
+    ]);
+    return { exit, exitCountry:location.country || '', exitCountryCode:location.countryCode || '',
+      exitNetwork, endpointNetwork, identityCheckedAt:new Date().toISOString() };
+  } finally { await session.close(); }
+}
+
 async function getGeoReader() {
   if (geoReader) {
     try {
@@ -456,17 +502,18 @@ async function testThroughSocks(config, base, port, options = {}) {
     // Keep the display honest: this is an HTTP RTT/TTFB measurement, not ICMP ping.
     base.ms = firstByteMs ?? Math.round(performance.now() - started);
     if (checkExit) {
-      try {
-        const ipResult = await execFileAsync('curl', [
-          '-fsS', '--connect-timeout', '5', '--max-time', '9',
-          '-x', 'socks5h://127.0.0.1:' + port, 'https://api.ipify.org',
-        ], { timeout: 10500, maxBuffer: 1024 * 1024, ...(options.signal ? { signal: options.signal } : {}) });
-        base.exit = String(ipResult.stdout).trim();
-      } catch (error) {
-        if (options.signal?.aborted) throw options.signal.reason || error;
-        // Exit-IP lookup is supplementary; a successful HTTPS RTT still proves
-        // that the route works even if the IP echo service is unavailable.
-        base.exit = '';
+      base.exit = '';
+      for (const target of ['https://api.ipify.org', 'https://icanhazip.com', 'https://ifconfig.me/ip']) {
+        try {
+          const response = await execFileAsync('curl', [
+            '-fsS', '--connect-timeout', '3', '--max-time', '5',
+            '-x', 'socks5h://127.0.0.1:' + port, target,
+          ], { timeout: 6000, maxBuffer: 4096, ...(options.signal ? { signal: options.signal } : {}) });
+          const ip = String(response.stdout).trim();
+          if (isIP(ip) && isPublicAddress(ip)) { base.exit = ip; break; }
+        } catch (error) {
+          if (options.signal?.aborted) throw options.signal.reason || error;
+        }
       }
     }
     base.ok = base.httpStatus >= 200 && base.httpStatus < 400;

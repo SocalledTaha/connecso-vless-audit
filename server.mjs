@@ -7,7 +7,7 @@ import { promisify } from 'node:util';
 import dns from 'node:dns/promises';
 import { fileURLToPath } from 'node:url';
 import { parseSubscription } from './src/vless.mjs';
-import { geoMap, publicAddresses, recommendedXrayWorkerPlan, testBatch, testOne, testDownload, openProbeSession } from './src/probe.mjs';
+import { geoMap, publicAddresses, recommendedXrayWorkerPlan, testBatch, testOne, testDownload, openProbeSession, inspectRouteIdentity } from './src/probe.mjs';
 import { loadJobs, saveJob } from './src/store.mjs';
 import { SERVICES, SERVICE_GROUPS } from './src/services.mjs';
 
@@ -1232,6 +1232,26 @@ async function route(request, response) {
     }
     const task = startInteractiveTask('ping-all', job, selected[0].item, selected[0].config, { entries: selected });
     return task ? sendJson(response, 202, interactiveSummary(task)) : fail(response, 409, 'یک بررسی تعاملی دیگر در حال اجراست.');
+  }
+  const identityAction = url.pathname.match(/^\/api\/jobs\/([A-Za-z0-9_-]+)\/results\/identity$/);
+  if (request.method === 'POST' && identityAction) {
+    if (activeInteractiveId) return fail(response, 409, 'Another interactive check is running.');
+    const job = jobs.get(identityAction[1]);
+    if (!job) return fail(response, 404, 'Audit not found.');
+    let input;
+    try { input = JSON.parse(await readBody(request)); }
+    catch { return fail(response, 400, 'Invalid request.'); }
+    const item = job.results.find((entry) => entry.ok && entry.uri === input.uri);
+    const [config] = item ? parseSubscription(item.uri) : [];
+    if (!config) return fail(response, 404, 'Route not found.');
+    activeInteractiveId = 'identity-' + crypto.randomBytes(8).toString('hex');
+    try {
+      const identity = await inspectRouteIdentity(config, item.ip ? { [item.ip]: { country:item.country, countryCode:item.countryCode } } : {});
+      Object.assign(item, identity);
+      await saveJob(RESULTS, job);
+      return sendJson(response, 200, identity);
+    } catch (error) { return fail(response, 502, error.message || 'Identity check failed.'); }
+    finally { activeInteractiveId = null; }
   }
   const routeAction = url.pathname.match(/^\/api\/jobs\/([A-Za-z0-9_-]+)\/results\/(ping|download)$/);
   if (request.method === 'POST' && routeAction) {

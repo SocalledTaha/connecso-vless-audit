@@ -360,3 +360,5 @@
 .audit-report-heading{display:block;margin:14px 0 8px;font-size:14px}
 .audit-metrics{margin-top:8px}
 @media(max-width:520px){.ping-report{padding:13px}.ping-report-metrics{grid-template-columns:repeat(2,minmax(0,1fr))}}
+
+.route-identity { grid-column: 1 / -1; display: flex; flex-wrap: wrap; gap: .35rem 1rem; font-size: .85rem; overflow-wrap: anywhere; }
