@@ -793,7 +793,7 @@ async function runInteractiveTask(task, job, item, config) {
             const { item } = chunk[index];
             item.endpointConnectMs = check.endpointConnectMs ?? null;
             for (const key of ['exit','exitCountry','exitCountryCode','exitNetwork','endpointNetwork','identityCheckedAt']) {
-              if (Object.hasOwn(check, key)) item[key] = check[key];
+              if (Object.hasOwn(check, key) && (check[key] || !item[key])) item[key] = check[key];
             }
             item.pingCheck = {
               ok: check.ok, ms: check.ms ?? null, endpointConnectMs: check.endpointConnectMs ?? null,
@@ -1266,7 +1266,7 @@ async function route(request, response) {
     try {
       const check = await testOne(config, countryMap, { checkExit: true, checkServices: false });
       for (const key of ['exit','exitCountry','exitCountryCode','exitNetwork','endpointNetwork','identityCheckedAt']) {
-        if (Object.hasOwn(check, key)) item[key] = check[key];
+        if (Object.hasOwn(check, key) && (check[key] || !item[key])) item[key] = check[key];
       }
       item.endpointConnectMs = check.endpointConnectMs ?? null;
       item.pingCheck = { ok: check.ok, ms: check.ms ?? null, endpointConnectMs: check.endpointConnectMs ?? null, httpStatus: check.httpStatus || 0, timings: check.timings || null, error: check.error || '', checked: new Date().toISOString() };

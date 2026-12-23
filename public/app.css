@@ -365,3 +365,5 @@
 
 .result-item.route-card .route-provider{display:inline-flex;align-items:center;gap:6px;min-width:0;overflow-wrap:anywhere}
 .result-item.route-card .route-provider .country-flag{width:18px;height:13px;object-fit:cover;flex:none}
+
+.route-provider-name{display:block;color:var(--muted,#64748b);font-size:11px;overflow-wrap:anywhere}

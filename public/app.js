@@ -461,12 +461,14 @@ function resultCard(item, index) {
   const speed = item.speedCheck ? `<small class="${item.speedCheck.ok ? 'speed-result' : 'speed-error'}" title="${escapeHtml(item.speedCheck.error || '')}">${escapeHtml(speedText)}</small>` : '';
   const issues = outboundIssues(item); const duplicate = duplicateUris().has(item.uri);
   const protocolLabel = ({hysteria2:'Hysteria2',shadowsocks:'Shadowsocks',vless:'VLESS',vmess:'VMess',trojan:'Trojan',wireguard:'WireGuard',masque:'MASQUE'})[item.protocol] || String(item.protocol || 'Unknown').toUpperCase();
-  const provider = String(item.exitNetwork?.organization || '').trim().replace(/,\s*[A-Z]{2}$/, '').replace(/^AS[\w-]+\s+-\s+/, '').trim();
-  const flagCode = item.exitCountryCode || item.countryCode || '';
-  const flagCountry = item.exitCountry || item.country || '';
-  const displayName = provider || name;
+  // Prefer observed egress identity; keep the original configuration name.
+  const provider = String((item.exit ? item.exitNetwork : item.endpointNetwork)?.organization || '').trim().replace(/,\s*[A-Z]{2}$/, '').replace(/^AS[\w-]+\s+-\s+/, '').trim();
+  const flagCode = effectiveCountryCode(item);
+  const flagCountry = '';
+  const displayName = name;
+  const providerLine = provider ? `<small class="route-provider-name">${escapeHtml(provider)}</small>` : '';
   const details = [protocolLabel, item.transport || '—', item.security || ''].filter(Boolean).join(' · ');
-  return `<article class="result-item route-card${state.lastPingUri === item.uri ? ' ping-updated' : ''}" data-result-index="${index}" data-uri="${escapeHtml(item.uri)}"><label class="select-config"><input type="checkbox" data-select-index="${index}" ${state.selectedUris.has(item.uri) ? 'checked' : ''}><span class="sr-only">${escapeHtml(t('selectConfig'))}</span></label><div class="result-primary"><div class="result-primary-head"><strong class="route-provider">${flagAsset(flagCode, flagCountry)} ${escapeHtml(displayName)}</strong><span class="result-flags">${duplicate ? `<span class="duplicate-tag">${escapeHtml(t('duplicate'))}</span>` : ''}${issues.length ? `<span class="compatibility-tag bad" title="${escapeHtml(issues.join(' · '))}">${escapeHtml(t('incompatible'))}</span>` : `<span class="compatibility-tag">${escapeHtml(t('outboundReady'))}</span>`}</span></div><code>${escapeHtml(item.ip || item.endpoint || '—')}</code></div><div class="result-stat result-ping ${ping.ok ? '' : 'ping-failed'}" tabindex="0" title="${escapeHtml(tooltip)}">${pingValue}<small>${escapeHtml(t('rttLabel'))}</small></div><div class="result-stat result-endpoint-ping" title="${escapeHtml(t('endpointPingTip'))}">${endpointPingMs == null ? '—' : `${number(endpointPingMs)} ms`}<small>${escapeHtml(t('endpointPing'))}</small></div><div class="result-stat result-exit">${escapeHtml(item.exit || '—')}<small>${escapeHtml(t('exitIp'))}</small></div><span class="security-tag" title="${escapeHtml(t('protocol'))} · ${escapeHtml(t('transport'))}">${escapeHtml(details)}</span><div class="connection-actions"><button class="copy-button item-copy" type="button" data-copy-index="${index}">${escapeHtml(t('configCopy'))}</button><button class="copy-button ping-again-button" type="button" data-ping-index="${index}">${escapeHtml(t('pingAgain'))}</button><button class="copy-button speed-test-button" type="button" data-speed-index="${index}">↓ ${escapeHtml(t('speedTest'))}</button>${speed}</div></article>`;
+  return `<article class="result-item route-card${state.lastPingUri === item.uri ? ' ping-updated' : ''}" data-result-index="${index}" data-uri="${escapeHtml(item.uri)}"><label class="select-config"><input type="checkbox" data-select-index="${index}" ${state.selectedUris.has(item.uri) ? 'checked' : ''}><span class="sr-only">${escapeHtml(t('selectConfig'))}</span></label><div class="result-primary"><div class="result-primary-head"><strong class="route-provider">${flagAsset(flagCode, flagCountry)} ${escapeHtml(displayName)}</strong><span class="result-flags">${duplicate ? `<span class="duplicate-tag">${escapeHtml(t('duplicate'))}</span>` : ''}${issues.length ? `<span class="compatibility-tag bad" title="${escapeHtml(issues.join(' · '))}">${escapeHtml(t('incompatible'))}</span>` : `<span class="compatibility-tag">${escapeHtml(t('outboundReady'))}</span>`}</span></div><code>${escapeHtml(item.ip || item.endpoint || '—')}</code>${providerLine}</div><div class="result-stat result-ping ${ping.ok ? '' : 'ping-failed'}" tabindex="0" title="${escapeHtml(tooltip)}">${pingValue}<small>${escapeHtml(t('rttLabel'))}</small></div><div class="result-stat result-endpoint-ping" title="${escapeHtml(t('endpointPingTip'))}">${endpointPingMs == null ? '—' : `${number(endpointPingMs)} ms`}<small>${escapeHtml(t('endpointPing'))}</small></div><div class="result-stat result-exit">${escapeHtml(item.exit || '—')}<small>${escapeHtml(t('exitIp'))}</small></div><span class="security-tag" title="${escapeHtml(t('protocol'))} · ${escapeHtml(t('transport'))}">${escapeHtml(details)}</span><div class="connection-actions"><button class="copy-button item-copy" type="button" data-copy-index="${index}">${escapeHtml(t('configCopy'))}</button><button class="copy-button ping-again-button" type="button" data-ping-index="${index}">${escapeHtml(t('pingAgain'))}</button><button class="copy-button speed-test-button" type="button" data-speed-index="${index}">↓ ${escapeHtml(t('speedTest'))}</button>${speed}</div></article>`;
 }
 function refreshResultCard(item) {
   const index = state.currentResults.indexOf(item);
@@ -475,13 +477,20 @@ function refreshResultCard(item) {
   if (card) card.outerHTML = resultCard(item,index);
 }
 function countryOutbounds(country) {
-  return uniqueOutbounds(state.currentResults.filter((item) => (item.country || t('countryUnknown')) === country));
+  return uniqueOutbounds(state.currentResults.filter((item) => endpointCountryKey(item) === country));
 }
 function countryFilename(country) { const slug = country.toLocaleLowerCase().replace(/[^\p{L}\p{N}]+/gu, '-').replace(/^-|-$/g, '') || 'unknown'; return `outbounds-${slug}.json`; }
 const COUNTRY_NAME_CODES = {'albania':'AL','australia':'AU','austria':'AT','belarus':'BY','brazil':'BR','bulgaria':'BG','canada':'CA','chile':'CL','czechia':'CZ','czech republic':'CZ','estonia':'EE','finland':'FI','france':'FR','georgia':'GE','germany':'DE','greece':'GR','hong kong':'HK','india':'IN','indonesia':'ID','iran':'IR','ireland':'IE','israel':'IL','italy':'IT','japan':'JP','kazakhstan':'KZ','latvia':'LV','malaysia':'MY','mexico':'MX','netherlands':'NL','the netherlands':'NL','nigeria':'NG','norway':'NO','poland':'PL','romania':'RO','russia':'RU','singapore':'SG','south africa':'ZA','south korea':'KR','korea':'KR','spain':'ES','sweden':'SE','switzerland':'CH','taiwan':'TW','thailand':'TH','turkiye':'TR','türkiye':'TR','turkey':'TR','ukraine':'UA','united arab emirates':'AE','united kingdom':'GB','uk':'GB','united states':'US','usa':'US','vietnam':'VN'};
 function flagAsset(code, country='') { const value=/^[a-z]{2}$/i.test(code||'')?code.toLowerCase():COUNTRY_NAME_CODES[String(country||'').trim().toLocaleLowerCase()]?.toLowerCase()||'globe'; return `<img class=\"country-flag\" src=\"/assets/flags/${value}.svg\" alt=\"\" loading=\"lazy\" decoding=\"async\">`; }
+function effectiveCountryCode(item) {
+  const code = item.exit && item.exitCountryCode ? item.exitCountryCode : item.countryCode;
+  return /^[a-z]{2}$/i.test(code || '') ? code.toUpperCase() : '';
+}
+function endpointCountryKey(item) {
+  return effectiveCountryCode(item) || 'unknown';
+}
 function localizedCountry(item) {
-  if (!item.countryCode) return item.country || t('countryUnknown');
+  if (!/^[a-z]{2}$/i.test(item.countryCode || '')) return t('countryUnknown');
   try { return new Intl.DisplayNames([state.lang], { type:'region' }).of(item.countryCode.toUpperCase()) || item.country; }
   catch { return item.country || item.countryCode; }
 }
@@ -511,7 +520,7 @@ async function rerunPing(index, button) {
   finally{button.disabled=false;button.textContent=t('pingAgain');}
 }
 async function rerunCountryPings(country, button) {
-  const items=state.currentResults.filter((item)=>(country==='__all__'||(item.country||t('countryUnknown'))===country)&&item.ok&&item.uri);
+  const items=state.currentResults.filter((item)=>(country==='__all__'||endpointCountryKey(item)===country)&&item.ok&&item.uri);
   if(!items.length||state.interactiveId)return;
   pingReportCountry=country;
   state.deferPingSort=true;
@@ -597,18 +606,18 @@ function renderResults() {
   const transportFilter = $('#result-transport').value;
   const countries = new Map();
   for (const item of state.currentResults) {
-    const key = item.countryCode || item.country || 'unknown';
+    const key = endpointCountryKey(item);
     if (!countries.has(key)) countries.set(key, item);
   }
   const countryFilters = $('#country-filters');
-  if (countryFilters) countryFilters.innerHTML = `<button class="country-filter ${state.selectedCountry === 'all' ? 'active' : ''}" type="button" data-country-filter="all" aria-pressed="${state.selectedCountry === 'all'}"><img class="country-flag" src="/assets/flags/globe.svg" alt=""><span>${escapeHtml(t('allCountries'))}</span></button>${[...countries.entries()].sort(([,a],[,b]) => localizedCountry(a).localeCompare(localizedCountry(b), state.lang)).map(([key,item]) => `<button class="country-filter ${state.selectedCountry === key ? 'active' : ''}" type="button" data-country-filter="${escapeHtml(key)}" aria-pressed="${state.selectedCountry === key}">${flagAsset(item.countryCode,item.country)}<span>${escapeHtml(localizedCountry(item))}</span></button>`).join('')}`;
+  if (countryFilters) countryFilters.innerHTML = `<button class="country-filter ${state.selectedCountry === 'all' ? 'active' : ''}" type="button" data-country-filter="all" aria-pressed="${state.selectedCountry === 'all'}"><img class="country-flag" src="/assets/flags/globe.svg" alt=""><span>${escapeHtml(t('allCountries'))}</span></button>${[...countries.entries()].sort(([,a],[,b]) => localizedCountry(a).localeCompare(localizedCountry(b), state.lang)).map(([key,item]) => `<button class="country-filter ${state.selectedCountry === key ? 'active' : ''}" type="button" data-country-filter="${escapeHtml(key)}" aria-pressed="${state.selectedCountry === key}">${flagAsset(effectiveCountryCode(item))}<span>${escapeHtml(localizedCountry(item))}</span></button>`).join('')}`;
   const duplicates = duplicateUris();
   const filtered = state.currentResults.filter((item) => {
     if (query && !searchable(item).includes(query)) return false;
     if (protocolFilter !== 'all' && String(item.protocol).toLowerCase() !== protocolFilter) return false;
     if (securityFilter !== 'all' && securityType(item) !== securityFilter) return false;
     if (transportFilter !== 'all' && transportType(item) !== transportFilter) return false;
-    if (state.selectedCountry !== 'all' && String(item.countryCode || item.country || 'unknown') !== state.selectedCountry) return false;
+    if (state.selectedCountry !== 'all' && endpointCountryKey(item) !== state.selectedCountry) return false;
     if ($('#hide-duplicates').checked && duplicates.has(item.uri)) return false;
     return true;
   });
@@ -616,7 +625,7 @@ function renderResults() {
   document.querySelectorAll('.protocol-filter-button').forEach((button)=>{const selected=button.dataset.resultProtocol===protocolFilter;button.classList.toggle('active',selected);button.setAttribute('aria-pressed',String(selected));});
   const compare = (a,b) => {
     if (state.sortBy === 'name') return String(a.name || a.endpoint).localeCompare(String(b.name || b.endpoint), state.lang);
-    if (state.sortBy === 'country') return String(a.country || '').localeCompare(String(b.country || ''), state.lang) || String(a.name || '').localeCompare(String(b.name || ''), state.lang);
+    if (state.sortBy === 'country') return localizedCountry(a).localeCompare(localizedCountry(b), state.lang) || String(a.name || '').localeCompare(String(b.name || ''), state.lang);
     return (Number(a.pingCheck?.ms ?? a.ms ?? Infinity) - Number(b.pingCheck?.ms ?? b.ms ?? Infinity)) || String(a.name || '').localeCompare(String(b.name || ''), state.lang);
   };
   if(state.deferPingSort&&state.pingRouteOrder){filtered.sort((a,b)=>(state.pingRouteOrder.get(a.uri)??Number.MAX_SAFE_INTEGER)-(state.pingRouteOrder.get(b.uri)??Number.MAX_SAFE_INTEGER));}
@@ -630,7 +639,7 @@ function renderResults() {
     const ordered = filtered.map((item) => ({ item, index:state.currentResults.indexOf(item) }));
     elements.countries.innerHTML = `<details class="country-card" data-view="name" ${previousView === 'name' ? allConfigsWasOpen ? 'open' : '' : 'open'}><summary><span><span class="country-title">${escapeHtml(t('allConfigs'))}</span><span class="country-count">${escapeHtml(t('connections', number(ordered.length)))} · ${escapeHtml(t('sortedName'))}</span></span><span class="country-actions" aria-hidden="true">⌄</span></summary><div class="country-body">${ordered.map(({item,index}) => resultCard(item,index)).join('')}</div></details>`; placePingReport(); return;
   }
-  const groups = new Map(); for (const item of filtered) { const country = item.country || t('countryUnknown'); if (!groups.has(country)) groups.set(country, []); groups.get(country).push(item); }
+  const groups = new Map(); for (const item of filtered) { const country = endpointCountryKey(item); if (!groups.has(country)) groups.set(country, []); groups.get(country).push(item); }
   const orderedGroups = [...groups.entries()].sort(([a,itemsA],[b,itemsB]) => state.deferPingSort&&state.pingCountryOrder
     ? (state.pingCountryOrder.get(a)??Number.MAX_SAFE_INTEGER)-(state.pingCountryOrder.get(b)??Number.MAX_SAFE_INTEGER)
     : state.sortBy === 'rtt'
@@ -641,7 +650,7 @@ function renderResults() {
     const shouldOpen = previousView === 'country' && hadRenderedCards ? openCountries.has(country) : groupIndex === 0;
     const countryUris = items.map((item) => item.uri).filter(Boolean);
     const allSelected = countryUris.length > 0 && countryUris.every((uri) => state.selectedUris.has(uri));
-    return `<details class="country-card" data-country="${escapeHtml(country)}" ${shouldOpen?'open':''}><summary><span><span class="country-title">${escapeHtml(country)}</span><span class="country-count">${escapeHtml(t('connections',number(items.length)))}</span></span><span class="country-actions"><button class="copy-button select-country-button ${allSelected ? 'active' : ''}" type="button" data-select-country="${escapeHtml(country)}" aria-pressed="${allSelected}">${escapeHtml(t(allSelected ? 'deselectCountry' : 'selectCountry'))}</button><button class="copy-button group-copy" type="button" data-copy-group="${escapeHtml(country)}">${escapeHtml(t('copyAll'))}</button><button class="copy-button ping-all-button" type="button" data-ping-all-country="${escapeHtml(country)}">${escapeHtml(t('pingAll'))}</button><button class="copy-button json-copy" type="button" data-copy-json="${escapeHtml(country)}">${escapeHtml(t('copyJson'))}</button><button class="copy-button json-download" type="button" data-download-json="${escapeHtml(country)}">${escapeHtml(t('downloadJson'))}</button><span aria-hidden="true">⌄</span></span></summary><div class="country-body">${indexed.map(({item,index}) => resultCard(item,index)).join('')}</div></details>`;
+    return `<details class="country-card" data-country="${escapeHtml(country)}" ${shouldOpen?'open':''}><summary><span><span class="country-title">${flagAsset(effectiveCountryCode(items[0]))} ${escapeHtml(localizedCountry(items[0]))}</span><span class="country-count">${escapeHtml(t('connections',number(items.length)))}</span></span><span class="country-actions"><button class="copy-button select-country-button ${allSelected ? 'active' : ''}" type="button" data-select-country="${escapeHtml(country)}" aria-pressed="${allSelected}">${escapeHtml(t(allSelected ? 'deselectCountry' : 'selectCountry'))}</button><button class="copy-button group-copy" type="button" data-copy-group="${escapeHtml(country)}">${escapeHtml(t('copyAll'))}</button><button class="copy-button ping-all-button" type="button" data-ping-all-country="${escapeHtml(country)}">${escapeHtml(t('pingAll'))}</button><button class="copy-button json-copy" type="button" data-copy-json="${escapeHtml(country)}">${escapeHtml(t('copyJson'))}</button><button class="copy-button json-download" type="button" data-download-json="${escapeHtml(country)}">${escapeHtml(t('downloadJson'))}</button><span aria-hidden="true">⌄</span></span></summary><div class="country-body">${indexed.map(({item,index}) => resultCard(item,index)).join('')}</div></details>`;
   }).join('');
   placePingReport();
 }
@@ -876,7 +885,7 @@ elements.countries.addEventListener('click',(event)=>{
   }
   const speedButton=event.target.closest('[data-speed-index]');if(speedButton){runDownloadTest(Number(speedButton.dataset.speedIndex),speedButton);return;}
   const itemButton=event.target.closest('[data-copy-index]');if(itemButton){const item=state.currentResults[Number(itemButton.dataset.copyIndex)];if(item?.uri)copyText(item.uri,itemButton);return;}
-  const groupButton=event.target.closest('[data-copy-group]');if(groupButton){event.preventDefault();const country=groupButton.dataset.copyGroup;const uris=state.currentResults.filter((item)=>(item.country||t('countryUnknown'))===country).map((item)=>item.uri).filter(Boolean);copyText(uris.join('\n'),groupButton);return;}
+  const groupButton=event.target.closest('[data-copy-group]');if(groupButton){event.preventDefault();const country=groupButton.dataset.copyGroup;const uris=state.currentResults.filter((item)=>endpointCountryKey(item)===country).map((item)=>item.uri).filter(Boolean);copyText(uris.join('\n'),groupButton);return;}
   const jsonButton=event.target.closest('[data-copy-json]');if(jsonButton){event.preventDefault();copyText(JSON.stringify(countryOutbounds(jsonButton.dataset.copyJson),null,2),jsonButton);return;}
   const downloadButton=event.target.closest('[data-download-json]');if(downloadButton){event.preventDefault();downloadJson(downloadButton.dataset.downloadJson,downloadButton);}
 });
