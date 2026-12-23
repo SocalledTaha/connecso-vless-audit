@@ -71,6 +71,7 @@ function filterConfigs(configs, filters = {}) {
 const jobs = await loadJobs(RESULTS);
 const publicSubscriptions = new Map();
 const CODEX_ID = 'codex-audits';
+const CODEX_COLLECTION_ENABLED = process.env.CONNECSO_CODEX_COLLECTION === '1';
 await mkdir(SUBSCRIPTIONS, { recursive: true, mode: 0o700 });
 for (const filename of await readdir(SUBSCRIPTIONS)) {
   if (!/^[A-Za-z0-9_-]{32}\.json$/.test(filename)) continue;
@@ -199,7 +200,7 @@ function addCodexResults(source) {
   return task;
 }
 
-await codexCollection();
+if (CODEX_COLLECTION_ENABLED) await codexCollection();
 
 function fail(response, status, message, code = '') {
   sendJson(response, status, { error: message, ...(code ? { code } : {}) });
@@ -597,7 +598,7 @@ async function runJob(job, configs, operation = null, workerLimitOverride = null
   }
   await saveJob(RESULTS, job);
   await repairJobCountries(job).catch((error) => console.error('audit country repair failed:', job.id, error.message));
-  if (job.id !== CODEX_ID && job.success > 0) {
+  if (CODEX_COLLECTION_ENABLED && job.id !== CODEX_ID && job.success > 0) {
     await addCodexResults(job).catch((error) => console.error('Codex collection save failed:', error.message));
   }
   if (job.done >= job.total) {
