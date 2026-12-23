@@ -1246,6 +1246,12 @@ async function route(request, response) {
       const outbound = JSON.parse(decodeURIComponent(item.uri.slice('xray-json:'.length)));
       outbound.tag = tag;
       uri = 'xray-json:' + encodeURIComponent(JSON.stringify(outbound));
+    } else if (/^vmess:\/\//i.test(item.uri)) {
+      const encoded = item.uri.slice(item.uri.indexOf('//') + 2).split('#')[0];
+      const normalized = decodeURIComponent(encoded).replace(/-/g, '+').replace(/_/g, '/');
+      const config = JSON.parse(Buffer.from(normalized, 'base64').toString('utf8'));
+      config.ps = tag;
+      uri = 'vmess://' + Buffer.from(JSON.stringify(config), 'utf8').toString('base64');
     } else {
       uri = item.uri.split('#')[0] + '#' + encodeURIComponent(tag);
     }
