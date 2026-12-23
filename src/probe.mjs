@@ -239,7 +239,18 @@ export async function geoMap(addresses) {
 }
 
 // Team Cymru maps an observed IP to its BGP origin and registered AS name.
+const networkCache = new Map();
 export async function lookupNetwork(address) {
+  const cached = networkCache.get(address);
+  if (cached && Date.now() - cached.at < 3600000) return cached.value;
+  const value = await resolveNetwork(address);
+  if (value) {
+    if (networkCache.size >= 10000) networkCache.delete(networkCache.keys().next().value);
+    networkCache.set(address, { at:Date.now(), value });
+  }
+  return value;
+}
+async function resolveNetwork(address) {
   const version = isIP(address || '');
   if (!version || !isPublicAddress(address)) return null;
   let reversed;
@@ -481,6 +492,27 @@ async function testThroughSocks(config, base, port, options = {}) {
       '-w', '%{http_code}\t%{time_connect}\t%{time_appconnect}\t%{time_starttransfer}',
       target,
     ], { timeout: 10500, maxBuffer: 1024 * 1024, ...(options.signal ? { signal: options.signal } : {}) });
+    // Exit discovery runs alongside RTT so its latency does not inflate the RTT.
+    const exitLookup = checkExit ? (async () => {
+      for (const target of ['https://api.ipify.org', 'https://icanhazip.com', 'https://ifconfig.me/ip']) {
+        try {
+          const response = await execFileAsync('curl', [
+            '-fsS', '--connect-timeout', '2', '--max-time', '4',
+            '-x', 'socks5h://127.0.0.1:' + port, target,
+          ], { timeout: 4500, maxBuffer: 4096, ...(options.signal ? { signal: options.signal } : {}) });
+          const ip = String(response.stdout).trim();
+          if (isIP(ip) && isPublicAddress(ip)) {
+            const location = (await geoMap([ip]))[ip] || {};
+            const [exitNetwork, endpointNetwork] = await Promise.all([
+              lookupNetwork(ip), lookupNetwork(base.ip)
+            ]);
+            return { exit:ip, exitCountry:location.country || '', exitCountryCode:location.countryCode || '',
+              exitNetwork, endpointNetwork, identityCheckedAt:new Date().toISOString() };
+          }
+        } catch { if (options.signal?.aborted) throw options.signal.reason || new Error('Cancelled'); }
+      }
+      return { exit:'', identityCheckedAt:new Date().toISOString() };
+    })().catch(() => ({ exit:'', identityCheckedAt:new Date().toISOString() })) : null;
     let result;
     try { result = await requestRtt(RTT_TARGET); base.rttTarget = RTT_TARGET; }
     catch (error) {
@@ -501,21 +533,7 @@ async function testThroughSocks(config, base, port, options = {}) {
     // Curl's time_starttransfer is the end-to-end HTTPS response time through Xray.
     // Keep the display honest: this is an HTTP RTT/TTFB measurement, not ICMP ping.
     base.ms = firstByteMs ?? Math.round(performance.now() - started);
-    if (checkExit) {
-      base.exit = '';
-      for (const target of ['https://api.ipify.org', 'https://icanhazip.com', 'https://ifconfig.me/ip']) {
-        try {
-          const response = await execFileAsync('curl', [
-            '-fsS', '--connect-timeout', '3', '--max-time', '5',
-            '-x', 'socks5h://127.0.0.1:' + port, target,
-          ], { timeout: 6000, maxBuffer: 4096, ...(options.signal ? { signal: options.signal } : {}) });
-          const ip = String(response.stdout).trim();
-          if (isIP(ip) && isPublicAddress(ip)) { base.exit = ip; break; }
-        } catch (error) {
-          if (options.signal?.aborted) throw options.signal.reason || error;
-        }
-      }
-    }
+    if (exitLookup) Object.assign(base, await exitLookup);
     base.ok = base.httpStatus >= 200 && base.httpStatus < 400;
     if (!base.ok) base.error = 'پاسخ HTTPS از مسیر این کانفیگ دریافت نشد.';
     else if (serviceIds.size) base.services = await checkServicesAtPort(port, [...serviceIds], options.signal);

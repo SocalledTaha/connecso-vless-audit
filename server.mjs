@@ -354,9 +354,8 @@ async function beginJob(configs, offset, subscriptionUrl = '', message = '', sca
     batchSize: AUTO_BATCH_SIZE,
     workerCount: 0,
     workerLimit: Math.max(0, Math.min(MAX_XRAY_WORKERS, Number.parseInt(scanOptions.workerLimit, 10) || 0)),
-    // The bulk pass is intentionally lightweight: route RTT and direct
-    // endpoint-connect time only. Service checks run on explicit interaction.
-    checkExit: false,
+    // Exit identity is collected alongside RTT; service checks remain on demand.
+    checkExit: scanOptions.checkExit !== false,
     serviceIds: [],
     protocolIds: Array.isArray(scanOptions.protocolIds) ? scanOptions.protocolIds.filter((id) => SUPPORTED_PROTOCOL_IDS.has(id)) : [...SUPPORTED_PROTOCOL_IDS],
     securityTypes: cleanFilter(scanOptions.securityTypes, SUPPORTED_SECURITY_TYPES),
@@ -521,7 +520,7 @@ async function runJob(job, configs, operation = null, workerLimitOverride = null
         let loggedReady = false;
         const checking = new Set();
         const results = await testBatch(batch.map((item) => item.config), countries, {
-          checkExit: false,
+          checkExit: job.checkExit !== false,
           serviceIds: [],
           concurrency: Math.max(1, Math.min(batch.length, MAX_ROUTES_PER_XRAY, Math.floor(MAX_CONCURRENT_ROUTE_CHECKS / workerCount))),
           signal,
@@ -614,20 +613,6 @@ async function runJob(job, configs, operation = null, workerLimitOverride = null
   await saveJob(RESULTS, job);
   await repairJobCountries(job).catch((error) => console.error('audit country repair failed:', job.id, error.message));
   if (CODEX_COLLECTION_ENABLED && job.id !== CODEX_ID && job.tags?.includes('Codex') && job.success > 0) {
-    for (const item of job.results.filter((r) => r.ok && r.uri && CODEX_COUNTRIES.has(r.countryCode))) {
-      try {
-        const [config] = parseSubscription(item.uri);
-        if (!config) continue;
-        const verified = await testOne(config, {}, { checkExit: true, serviceIds: [] });
-        if (!verified.ok || !verified.exit) continue;
-        const location = (await geoMap([verified.exit]))[verified.exit];
-        if (!CODEX_COUNTRIES.has(location?.countryCode)) continue;
-        item.exit = verified.exit;
-        item.exitCountryCode = location.countryCode;
-        item.countryCode = location.countryCode;
-        item.country = location.country;
-      } catch {}
-    }
     await addCodexResults(job).catch((error) => console.error('Codex collection save failed:', error.message));
   }
   if (job.done >= job.total) {
@@ -783,7 +768,7 @@ async function runInteractiveTask(task, job, item, config) {
           const chunk = entries.slice(offset, offset + PING_ALL_BATCH_SIZE);
           task.stats.active += chunk.length;
           const countryMap = Object.fromEntries(chunk.filter(({ item }) => item.ip).map(({ item }) => [item.ip, { country: item.country || '', countryCode: item.countryCode || '' }]));
-          const options = { checkExit: false, checkServices: false, signal, throwBatchErrors: true,
+          const options = { checkExit: true, checkServices: false, signal, throwBatchErrors: true,
             concurrency: Math.max(1, Math.min(chunk.length, MAX_ROUTES_PER_XRAY, Math.floor(MAX_CONCURRENT_ROUTE_CHECKS / workerCount))) };
           let checks;
           try {
@@ -807,12 +792,17 @@ async function runInteractiveTask(task, job, item, config) {
             if (check.endpointConnectMs != null) task.stats.endpoint++;
             const { item } = chunk[index];
             item.endpointConnectMs = check.endpointConnectMs ?? null;
+            for (const key of ['exit','exitCountry','exitCountryCode','exitNetwork','endpointNetwork','identityCheckedAt']) {
+              if (Object.hasOwn(check, key)) item[key] = check[key];
+            }
             item.pingCheck = {
               ok: check.ok, ms: check.ms ?? null, endpointConnectMs: check.endpointConnectMs ?? null,
               httpStatus: check.httpStatus || 0, timings: check.timings || null,
               error: check.error || '', checked: new Date().toISOString(),
             };
-            recent.push({ uri: item.uri, endpointConnectMs: item.endpointConnectMs, pingCheck: item.pingCheck });
+            recent.push({ uri: item.uri, endpointConnectMs: item.endpointConnectMs, pingCheck: item.pingCheck,
+              exit:item.exit, exitCountry:item.exitCountry, exitCountryCode:item.exitCountryCode,
+              exitNetwork:item.exitNetwork, endpointNetwork:item.endpointNetwork, identityCheckedAt:item.identityCheckedAt });
           });
           task.done += chunk.length;
           task.stats.active -= chunk.length;
@@ -1274,7 +1264,10 @@ async function route(request, response) {
     }
     activeInteractiveId = 'ping-' + crypto.randomBytes(8).toString('hex');
     try {
-      const check = await testOne(config, countryMap, { checkExit: false, checkServices: false });
+      const check = await testOne(config, countryMap, { checkExit: true, checkServices: false });
+      for (const key of ['exit','exitCountry','exitCountryCode','exitNetwork','endpointNetwork','identityCheckedAt']) {
+        if (Object.hasOwn(check, key)) item[key] = check[key];
+      }
       item.endpointConnectMs = check.endpointConnectMs ?? null;
       item.pingCheck = { ok: check.ok, ms: check.ms ?? null, endpointConnectMs: check.endpointConnectMs ?? null, httpStatus: check.httpStatus || 0, timings: check.timings || null, error: check.error || '', checked: new Date().toISOString() };
       await saveJob(RESULTS, job);
