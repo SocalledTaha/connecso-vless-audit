@@ -30,7 +30,9 @@ const AUTO_BATCH_SIZE = 10;
 const MAX_ROUTES_PER_XRAY = 10;
 const MAX_XRAY_WORKERS = 20;
 const MAX_CONCURRENT_ROUTE_CHECKS = 100;
-const PING_ALL_BATCH_SIZE = AUTO_BATCH_SIZE;
+// Prefer independent Xray workers for interactive pings. The aggregate
+// concurrency limit remains unchanged.
+const PING_ALL_ROUTES_PER_WORKER = 5;
 const SUPPORTED_PROTOCOL_IDS = new Set(['vless','vmess','trojan','shadowsocks','hysteria2','wireguard','masque']);
 const SUPPORTED_SECURITY_TYPES = new Set(['tls','reality','none','other']);
 const SUPPORTED_TRANSPORT_TYPES = new Set(['tcp','ws','grpc','xhttp','httpupgrade','http2','kcp','hysteria2','quic','wireguard','masque','tcpudp','other']);
@@ -764,8 +766,8 @@ async function runInteractiveTask(task, job, item, config) {
         while (start < entries.length) {
           if (signal.aborted) throw signal.reason || new Error('بررسی لغو شد.');
           const offset = start;
-          start += PING_ALL_BATCH_SIZE;
-          const chunk = entries.slice(offset, offset + PING_ALL_BATCH_SIZE);
+          start += PING_ALL_ROUTES_PER_WORKER;
+          const chunk = entries.slice(offset, offset + PING_ALL_ROUTES_PER_WORKER);
           task.stats.active += chunk.length;
           const countryMap = Object.fromEntries(chunk.filter(({ item }) => item.ip).map(({ item }) => [item.ip, { country: item.country || '', countryCode: item.countryCode || '' }]));
           const options = { checkExit: true, checkServices: false, signal, throwBatchErrors: true, debugStartup: true,
@@ -823,7 +825,7 @@ async function runInteractiveTask(task, job, item, config) {
         }
       }
       const plan = await recommendedXrayWorkerPlan();
-      const workerCount = Math.max(1, Math.min(plan.count, Math.ceil(entries.length / PING_ALL_BATCH_SIZE)));
+      const workerCount = Math.max(1, Math.min(plan.count, Math.ceil(entries.length / PING_ALL_ROUTES_PER_WORKER)));
       task.workerCount = workerCount;
       const outcomes = await Promise.allSettled(Array.from({ length: workerCount }, () => pingWorker()));
       await saveQueue;
