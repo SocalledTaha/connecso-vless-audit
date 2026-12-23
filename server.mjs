@@ -1236,11 +1236,13 @@ async function route(request, response) {
     const code = item.exit && item.exitCountryCode || item.countryCode || '';
     const country = /^[A-Z]{2}$/.test(code) ? new Intl.DisplayNames(['en'], { type:'region' }).of(code) : 'Unknown';
     const flag = /^[A-Z]{2}$/.test(code) ? String.fromCodePoint(...[...code].map((c) => 127397 + c.charCodeAt(0))) : '🌐';
-    const asn = item.endpointNetwork?.asn || 'ASN-unknown';
+    const organization = String(item.endpointNetwork?.organization || '').trim()
+      .replace(/,\s*[A-Z]{2}$/, '').replace(/^AS[\w-]+\s+-\s+/, '').trim();
+    const provider = organization || 'Provider unknown';
     const ms = item.pingCheck?.endpointConnectMs ?? item.endpointConnectMs;
     const ping = Number.isFinite(ms) ? Math.round(ms) + 'ms' : 'TCP-unknown';
     if (!item.copyNumber) item.copyNumber = crypto.randomInt(1000, 10000);
-    const tag = [flag, country, asn, ping, String(item.copyNumber)].join(' ');
+    const tag = [flag, country, provider, ping, String(item.copyNumber)].join(' ');
     let uri;
     if (item.uri.startsWith('xray-json:')) {
       const outbound = JSON.parse(decodeURIComponent(item.uri.slice('xray-json:'.length)));
