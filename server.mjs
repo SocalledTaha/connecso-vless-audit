@@ -672,8 +672,8 @@ async function resumePendingJobs() {
 function publicHistory() {
   const sorted = [...jobs.values()]
     .sort((a, b) => String(b.created).localeCompare(String(a.created)))
-    .filter((job) => job.id !== CODEX_ID).slice(0, 19);
-  const collection = jobs.get(CODEX_ID);
+    .filter((job) => job.id !== CODEX_ID).slice(0, CODEX_COLLECTION_ENABLED ? 19 : 20);
+  const collection = CODEX_COLLECTION_ENABLED ? jobs.get(CODEX_ID) : null;
   return [...(collection ? [collection] : []), ...sorted].map(summary);
 }
 
@@ -949,6 +949,7 @@ async function route(request, response) {
   if (request.method === 'GET' && publicSubMatch) {
     const subscription = publicSubscriptions.get(publicSubMatch[1]);
     if (!subscription) return fail(response, 404, 'این لینک اشتراک پیدا نشد.');
+    if (subscription.collection === CODEX_ID && !CODEX_COLLECTION_ENABLED) return fail(response, 404, 'این لینک اشتراک پیدا نشد.');
     const uris = subscription.collection === CODEX_ID ? (jobs.get(CODEX_ID)?.results || []).filter((item) => item.ok && item.uri).map((item) => item.uri) : subscription.uris;
     const body = Buffer.from(uris.join('\n'), 'utf8').toString('base64');
     headers(response, 'text/plain; charset=utf-8');
