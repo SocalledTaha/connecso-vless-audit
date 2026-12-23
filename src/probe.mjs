@@ -519,7 +519,7 @@ function resultBase(config, countries) {
 }
 
 async function testThroughSocks(config, base, port, options = {}) {
-  const cityLookup = lookupCity(base.ip).then((city) => { if (city) base.city = city; });
+  const cityLookup = lookupCity(base.ip).then((city) => { if (city) base.city = city; }).catch(() => {});
   const checkExit = options.checkExit !== false;
   const serviceIds = Array.isArray(options.serviceIds) ? new Set(options.serviceIds) : new Set();
   try {
@@ -571,7 +571,10 @@ async function testThroughSocks(config, base, port, options = {}) {
     // Curl's time_starttransfer is the end-to-end HTTPS response time through Xray.
     // Keep the display honest: this is an HTTP RTT/TTFB measurement, not ICMP ping.
     base.ms = firstByteMs ?? Math.round(performance.now() - started);
-    if (exitLookup) Object.assign(base, await exitLookup);
+    if (exitLookup) {
+      const identity = await Promise.race([exitLookup, new Promise((resolve) => setTimeout(() => resolve(null), 750))]);
+      if (identity) Object.assign(base, identity);
+    }
     base.ok = base.httpStatus >= 200 && base.httpStatus < 400;
     if (!base.ok) base.error = 'پاسخ HTTPS از مسیر این کانفیگ دریافت نشد.';
     else if (serviceIds.size) base.services = await checkServicesAtPort(port, [...serviceIds], options.signal);
@@ -579,7 +582,8 @@ async function testThroughSocks(config, base, port, options = {}) {
     if (options.signal?.aborted) throw options.signal.reason || error;
     base.error = error.message || 'اتصال HTTPS از مسیر کانفیگ ناموفق بود.';
   }
-  await cityLookup;
+  // Use cached city data when available, with a short deadline for cold starts.
+  await Promise.race([cityLookup, new Promise((resolve) => setTimeout(resolve, 50))]);
   return base;
 }
 
@@ -681,13 +685,14 @@ export async function testBatch(configs, countries, options = {}) {
         return;
       }
       base.ip = addresses.slice().sort()[0];
-      base.endpointConnectMs = await measureEndpointConnection(base.ip, config.port, config.protocol);
+      base.endpointConnectMs = null;
+      const endpointMeasurement = measureEndpointConnection(base.ip, config.port, config.protocol);
       const location = countries[base.ip];
       base.country = typeof location === 'string' ? location : location?.country || '';
       base.countryCode = typeof location === 'object' ? location?.countryCode || '' : '';
       // Validate transport/security independently so one malformed config does not fail the batch.
       buildXrayConfig(config, 1);
-      entries.push({ config, base, index });
+      entries.push({ config, base, index, endpointMeasurement });
     } catch (error) {
       base.error = error.message || 'DNS یا تنظیمات کانفیگ معتبر نیست.';
       results[index] = base;
@@ -720,6 +725,7 @@ export async function testBatch(configs, countries, options = {}) {
         const index = cursor++;
         try { options.onRouteStart?.(entries[index].index); } catch {}
         checked[index] = await testThroughSocks(entries[index].config, entries[index].base, ports[index], options);
+        checked[index].endpointConnectMs = await entries[index].endpointMeasurement;
         results[entries[index].index] = checked[index];
         routeComplete(entries[index].index);
       }

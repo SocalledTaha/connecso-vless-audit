@@ -30,7 +30,7 @@ const AUTO_BATCH_SIZE = 10;
 const MAX_ROUTES_PER_XRAY = 10;
 const MAX_XRAY_WORKERS = 20;
 const MAX_CONCURRENT_ROUTE_CHECKS = 100;
-const PING_ALL_BATCH_SIZE = AUTO_BATCH_SIZE;
+const PING_ALL_BATCH_SIZE = 5;
 const SUPPORTED_PROTOCOL_IDS = new Set(['vless','vmess','trojan','shadowsocks','hysteria2','wireguard','masque']);
 const SUPPORTED_SECURITY_TYPES = new Set(['tls','reality','none','other']);
 const SUPPORTED_TRANSPORT_TYPES = new Set(['tcp','ws','grpc','xhttp','httpupgrade','http2','kcp','hysteria2','quic','wireguard','masque','tcpudp','other']);
@@ -777,11 +777,17 @@ async function runInteractiveTask(task, job, item, config) {
             if (signal.aborted) throw error;
             // A malformed outbound can prevent Xray from starting the entire batch.
             // Isolate failures so other routes still receive a fresh result.
-            checks = [];
-            for (const { config } of chunk) {
-              if (signal.aborted) throw signal.reason || error;
-              checks.push(await testOne(config, countryMap, options));
-            }
+            // Isolate invalid outbounds with bounded parallelism instead of
+            // waiting for every failed route sequentially.
+            checks = new Array(chunk.length);
+            let cursor = 0;
+            await Promise.all(Array.from({ length: Math.min(3, chunk.length) }, async () => {
+              while (cursor < chunk.length) {
+                if (signal.aborted) throw signal.reason || error;
+                const index = cursor++;
+                checks[index] = await testOne(chunk[index].config, countryMap, options);
+              }
+            }));
           }
           checks.forEach((check, index) => {
             if (check.ok && check.ms != null) {
