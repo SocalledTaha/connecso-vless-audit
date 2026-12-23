@@ -124,7 +124,15 @@ Object.assign(dictionaries.fa, { pingReport:'گزارش زنده پینگ', ping
 Object.assign(dictionaries.en, { pingReport:'Live ping report', pingRunning:'Checking', pingComplete:'Completed', pingStopped:'Stopped', pingSuccess:'Responded', pingFailures:'No response', pingActive:'In progress', pingRemaining:'Remaining', pingEndpoint:'Endpoint connected', pingAverage:'Average RTT', pingBest:'Best RTT', pingElapsed:'Elapsed', pingEta:'Estimated remaining', pingStop:'Stop ping', pingDismiss:'Dismiss report' });
 const pingReport = document.createElement('section');
 pingReport.className='panel ping-report'; pingReport.hidden=true;
-$('#results-section').prepend(pingReport);
+let pingReportCountry = '__all__';
+function placePingReport() {
+  if(pingReport.hidden) return;
+  const group = pingReportCountry === '__all__' ? null : [...elements.countries.querySelectorAll('.country-card[data-country]')].find((card)=>card.dataset.country===pingReportCountry);
+  if(group) {
+    group.open=true;
+    group.querySelector('.country-body')?.prepend(pingReport);
+  } else elements.countries.before(pingReport);
+}
 function renderPingReport(task) {
   if(task.kind!=='ping-all') return;
   const s=task.stats||{}, total=Number(task.total)||0, done=Number(task.done)||0;
@@ -136,6 +144,7 @@ function renderPingReport(task) {
   pingReport.hidden=false;
   pingReport.innerHTML=`<div class="ping-report-head"><div><span class="step-label">${escapeHtml(t('pingReport'))}</span><strong>${escapeHtml(t(running?'pingRunning':task.status==='complete'?'pingComplete':'pingStopped'))}</strong></div><div class="ping-report-actions"><span>${number(done)} / ${number(total)} · ${number(percent)}%</span><button type="button" class="quiet-button" data-ping-report-action="${running?'stop':'dismiss'}">${escapeHtml(t(running?'pingStop':'pingDismiss'))}</button></div></div><div class="progress-track" role="progressbar" aria-valuenow="${percent}" aria-valuemin="0" aria-valuemax="100"><span style="width:${percent}%"></span></div><div class="ping-report-metrics">${metrics.map(([key,value])=>`<div><small>${escapeHtml(t(key))}</small><b>${escapeHtml(value)}</b></div>`).join('')}<div><small>Workers</small><b>${number(task.workerCount||0)}</b></div></div>`;
   pingReport.dataset.taskId=task.id;
+  placePingReport();
 }
 pingReport.addEventListener('click',async(event)=>{const action=event.target.closest('[data-ping-report-action]')?.dataset.pingReportAction;if(action==='dismiss')pingReport.hidden=true;else if(action==='stop'){event.target.disabled=true;await stopInteractive(pingReport.dataset.taskId);}});
 function t(key, ...args) { const value = dictionaries[state.lang][key] ?? dictionaries.fa[key] ?? key; return typeof value === 'function' ? value(...args) : value; }
@@ -481,6 +490,7 @@ async function rerunPing(index, button) {
 async function rerunCountryPings(country, button) {
   const items=state.currentResults.filter((item)=>(country==='__all__'||(item.country||t('countryUnknown'))===country)&&item.ok&&item.uri);
   if(!items.length||state.interactiveId)return;
+  pingReportCountry=country;
   state.deferPingSort=true;
   state.pingRouteOrder=new Map([...elements.countries.querySelectorAll('.route-card[data-uri]')].map((card,index)=>[card.dataset.uri,index]));
   state.pingCountryOrder=new Map([...elements.countries.querySelectorAll('.country-card[data-country]')].map((card,index)=>[card.dataset.country,index]));
@@ -595,7 +605,7 @@ function renderResults() {
   if (!filtered.length) { elements.countries.innerHTML = `<div class="empty-history">${escapeHtml(state.currentResults.length ? t('noSearch') : t('noSuccess'))}</div>`; return; }
   if (state.view === 'name') {
     const ordered = filtered.map((item) => ({ item, index:state.currentResults.indexOf(item) }));
-    elements.countries.innerHTML = `<details class="country-card" data-view="name" ${previousView === 'name' ? allConfigsWasOpen ? 'open' : '' : 'open'}><summary><span><span class="country-title">${escapeHtml(t('allConfigs'))}</span><span class="country-count">${escapeHtml(t('connections', number(ordered.length)))} · ${escapeHtml(t('sortedName'))}</span></span><span class="country-actions" aria-hidden="true">⌄</span></summary><div class="country-body">${ordered.map(({item,index}) => resultCard(item,index)).join('')}</div></details>`; return;
+    elements.countries.innerHTML = `<details class="country-card" data-view="name" ${previousView === 'name' ? allConfigsWasOpen ? 'open' : '' : 'open'}><summary><span><span class="country-title">${escapeHtml(t('allConfigs'))}</span><span class="country-count">${escapeHtml(t('connections', number(ordered.length)))} · ${escapeHtml(t('sortedName'))}</span></span><span class="country-actions" aria-hidden="true">⌄</span></summary><div class="country-body">${ordered.map(({item,index}) => resultCard(item,index)).join('')}</div></details>`; placePingReport(); return;
   }
   const groups = new Map(); for (const item of filtered) { const country = item.country || t('countryUnknown'); if (!groups.has(country)) groups.set(country, []); groups.get(country).push(item); }
   const orderedGroups = [...groups.entries()].sort(([a,itemsA],[b,itemsB]) => state.deferPingSort&&state.pingCountryOrder
@@ -610,6 +620,7 @@ function renderResults() {
     const allSelected = countryUris.length > 0 && countryUris.every((uri) => state.selectedUris.has(uri));
     return `<details class="country-card" data-country="${escapeHtml(country)}" ${shouldOpen?'open':''}><summary><span><span class="country-title">${escapeHtml(country)}</span><span class="country-count">${escapeHtml(t('connections',number(items.length)))}</span></span><span class="country-actions"><button class="copy-button select-country-button ${allSelected ? 'active' : ''}" type="button" data-select-country="${escapeHtml(country)}" aria-pressed="${allSelected}">${escapeHtml(t(allSelected ? 'deselectCountry' : 'selectCountry'))}</button><button class="copy-button group-copy" type="button" data-copy-group="${escapeHtml(country)}">${escapeHtml(t('copyAll'))}</button><button class="copy-button ping-all-button" type="button" data-ping-all-country="${escapeHtml(country)}">${escapeHtml(t('pingAll'))}</button><button class="copy-button json-copy" type="button" data-copy-json="${escapeHtml(country)}">${escapeHtml(t('copyJson'))}</button><button class="copy-button json-download" type="button" data-download-json="${escapeHtml(country)}">${escapeHtml(t('downloadJson'))}</button><span aria-hidden="true">⌄</span></span></summary><div class="country-body">${indexed.map(({item,index}) => resultCard(item,index)).join('')}</div></details>`;
   }).join('');
+  placePingReport();
 }
 async function copyText(text, button) {
   const original = button.textContent;
