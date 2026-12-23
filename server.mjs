@@ -30,7 +30,7 @@ const AUTO_BATCH_SIZE = 10;
 const MAX_ROUTES_PER_XRAY = 10;
 const MAX_XRAY_WORKERS = 20;
 const MAX_CONCURRENT_ROUTE_CHECKS = 100;
-const PING_ALL_BATCH_SIZE = 5;
+const PING_ALL_BATCH_SIZE = AUTO_BATCH_SIZE;
 const SUPPORTED_PROTOCOL_IDS = new Set(['vless','vmess','trojan','shadowsocks','hysteria2','wireguard','masque']);
 const SUPPORTED_SECURITY_TYPES = new Set(['tls','reality','none','other']);
 const SUPPORTED_TRANSPORT_TYPES = new Set(['tcp','ws','grpc','xhttp','httpupgrade','http2','kcp','hysteria2','quic','wireguard','masque','tcpudp','other']);
@@ -768,7 +768,7 @@ async function runInteractiveTask(task, job, item, config) {
           const chunk = entries.slice(offset, offset + PING_ALL_BATCH_SIZE);
           task.stats.active += chunk.length;
           const countryMap = Object.fromEntries(chunk.filter(({ item }) => item.ip).map(({ item }) => [item.ip, { country: item.country || '', countryCode: item.countryCode || '' }]));
-          const options = { checkExit: true, checkServices: false, signal, throwBatchErrors: true,
+          const options = { checkExit: true, checkServices: false, signal, throwBatchErrors: true, debugStartup: true,
             concurrency: Math.max(1, Math.min(chunk.length, MAX_ROUTES_PER_XRAY, Math.floor(MAX_CONCURRENT_ROUTE_CHECKS / workerCount))) };
           let checks;
           try {

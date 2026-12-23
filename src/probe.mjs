@@ -471,10 +471,12 @@ function waitForSocks(child, port, timeoutMs = 3500, signal) {
     const started = Date.now();
     let settled = false;
     let timer;
+    let socket;
     const finish = (error) => {
       if (settled) return;
       settled = true;
-      clearInterval(timer);
+      clearTimeout(timer);
+      socket?.destroy();
       child.off('exit', onExit);
       child.off('error', onSpawnError);
       signal?.removeEventListener('abort', onAbort);
@@ -483,20 +485,22 @@ function waitForSocks(child, port, timeoutMs = 3500, signal) {
     const onExit = () => finish(xrayStartupError(child));
     const onSpawnError = () => finish(xrayStartupError(child));
     const onAbort = () => finish(signal.reason || new Error('بررسی لغو شد.'));
+    const attempt = () => {
+      if (settled) return;
+      if (Date.now() - started > timeoutMs) return finish(xrayStartupError(child, 'مهلت راه‌اندازی Xray تمام شد.'));
+      socket = connect({ host:'127.0.0.1', port });
+      socket.setTimeout(150);
+      const retry = () => { socket.destroy(); if (!settled) timer = setTimeout(attempt, 25); };
+      socket.once('connect', () => finish());
+      socket.once('error', retry);
+      socket.once('timeout', retry);
+    };
     if (signal?.aborted) return onAbort();
     if (child.xraySpawnError || child.exitCode !== null || child.signalCode !== null) return finish(xrayStartupError(child));
     child.once('exit', onExit);
     child.once('error', onSpawnError);
-    signal?.addEventListener('abort', onAbort, { once: true });
-    timer = setInterval(() => {
-      if (Date.now() - started > timeoutMs) {
-        return finish(xrayStartupError(child, 'مهلت راه‌اندازی Xray تمام شد.'));
-      }
-      const socket = connect({ host: '127.0.0.1', port });
-      socket.setTimeout(200);
-      socket.once('connect', () => { socket.destroy(); finish(); });
-      socket.once('error', () => socket.destroy());
-    }, 100);
+    signal?.addEventListener('abort', onAbort, { once:true });
+    attempt();
   });
 }
 
@@ -665,6 +669,7 @@ export async function testOne(config, countries, options = {}) {
 
 export async function testBatch(configs, countries, options = {}) {
   if (options.signal?.aborted) throw options.signal.reason || new Error('بررسی لغو شد.');
+  const batchStarted = performance.now();
   const results = new Array(configs.length);
   const entries = [];
   const completed = new Set();
@@ -700,6 +705,7 @@ export async function testBatch(configs, countries, options = {}) {
     }
   }));
   if (!entries.length) return results;
+  const preparedAt = performance.now();
 
   const ports = await Promise.all(entries.map(() => reservePort()));
   const directory = await mkdtemp(path.join(tmpdir(), 'vless-audit-batch-'));
@@ -717,6 +723,10 @@ export async function testBatch(configs, countries, options = {}) {
     if (options.signal?.aborted) abortChild();
     await Promise.all(ports.map((port) => waitForSocks(child, port, 3500, options.signal)));
     options.onXrayReady?.(entries.length);
+    if (options.debugStartup) console.info('Xray batch startup', JSON.stringify({
+      routes: entries.length, prepareMs: Math.round(preparedAt - batchStarted),
+      launchMs: Math.round(performance.now() - preparedAt), totalMs: Math.round(performance.now() - batchStarted)
+    }));
     const checked = new Array(entries.length);
     const concurrency = Math.min(entries.length, Math.max(1, Number(options.concurrency) || entries.length));
     let cursor = 0;
