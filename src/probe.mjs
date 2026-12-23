@@ -763,7 +763,30 @@ export async function testBatch(configs, countries, options = {}) {
   return results;
 }
 
+const DOWNLOAD_TARGETS = [
+  'https://proof.ovh.net/files/1Gb.dat',
+  'https://speed.cloudflare.com/__down?bytes=100000000',
+  'https://speed.hetzner.de/100MB.bin',
+];
+
 export async function testDownload(config, options = {}) {
+  const attempts = [];
+  for (const target of DOWNLOAD_TARGETS) {
+    if (options.signal?.aborted) throw options.signal.reason || new Error('آزمون دانلود متوقف شد.');
+    try {
+      const result = await testDownloadFrom(config, target, options);
+      attempts.push({ target, ok:result.ok, status:result.status, error:result.error });
+      if (result.ok) return { ...result, target, attempts };
+    } catch (error) {
+      if (options.signal?.aborted) throw error;
+      attempts.push({ target, ok:false, error:error.message });
+    }
+  }
+  return { ok:false, status:0, bytes:0, seconds:0, megabytesPerSecond:0, connections:4,
+    attempts, error: options.language === 'fa' ? 'هیچ‌یک از مقصدهای تست پاسخ دانلود نداد.' : 'All download test targets failed.' };
+}
+
+async function testDownloadFrom(config, target, options = {}) {
   const { signal } = options;
   if (signal?.aborted) throw signal.reason || new Error('آزمون دانلود متوقف شد.');
   const connections = 4;
@@ -789,7 +812,7 @@ export async function testDownload(config, options = {}) {
       const guardTimer = setTimeout(() => {
         for (const download of downloads) if (download.exitCode === null) download.kill('SIGTERM');
         finish(new Error(errors.join(' · ') || 'دانلود آزمایشی پس از مهلت اتصال متوقف شد.'));
-      }, 24_000);
+      }, 14_000);
       const onAbort = () => {
         for (const download of downloads) if (download.exitCode === null && download.signalCode === null) download.kill('SIGTERM');
         finish(signal.reason || new Error('آزمون دانلود متوقف شد.'));
@@ -807,10 +830,10 @@ export async function testDownload(config, options = {}) {
       for (let index = 0; index < connections; index += 1) {
         const headersPath = path.join(directory, `response-headers-${index}.txt`);
         const args = [
-          '-sS', '-L', '--connect-timeout', '12', '--max-time', '22',
+          '-sS', '-L', '--connect-timeout', '5', '--max-time', '12',
           '-D', headersPath,
           '-x', 'socks5h://127.0.0.1:' + port,
-          'https://proof.ovh.net/files/1Gb.dat',
+          target,
         ];
         const download = spawn('curl', args, { stdio: ['ignore', 'pipe', 'pipe'] });
         downloads.push(download);
