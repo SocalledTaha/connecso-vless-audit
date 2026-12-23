@@ -347,3 +347,14 @@
   .topbar{height:auto;min-height:64px;padding:8px 12px;gap:8px;flex-wrap:wrap}
   .topbar .header-actions{gap:5px}
 }
+.ping-report{margin-block:0 20px;padding:18px 20px;display:grid;gap:14px}
+.ping-report[hidden]{display:none}
+.ping-report-head,.ping-report-actions{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
+.ping-report-head strong{display:block;font-size:16px;margin-block-start:3px}
+.ping-report-actions{font-size:13px;font-variant-numeric:tabular-nums}
+.ping-report .progress-track{height:7px}
+.ping-report-metrics{display:grid;grid-template-columns:repeat(auto-fit,minmax(115px,1fr));gap:8px}
+.ping-report-metrics>div{display:grid;gap:4px;padding:9px 11px;border:1px solid var(--line);border-radius:9px;background:var(--surface-2);min-width:0}
+.ping-report-metrics small{font-size:11px;color:var(--muted)}
+.ping-report-metrics b{font-size:15px;font-variant-numeric:tabular-nums}
+@media(max-width:520px){.ping-report{padding:13px}.ping-report-metrics{grid-template-columns:repeat(2,minmax(0,1fr))}}

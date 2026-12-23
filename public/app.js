@@ -120,6 +120,24 @@ Object.assign(dictionaries.fa, { xrayOutboundFailed:'Xray outbound راه نیف
 Object.assign(dictionaries.en, { xrayOutboundFailed:'Xray outbound failed to start', xrayLaunchFailed:'Could not start Xray', xrayStartupTimeout:'Xray startup timed out', xrayExited:(kind,code)=>`Xray exited with ${kind} ${code}`, subscriptionRestoreFailed:'Could not restore the subscription link', auditFailed:'The audit failed', auditCancelled:'The audit was cancelled' });
 const faNum = new Intl.NumberFormat('fa-IR');
 const state = { currentResults: [], currentJob: '', busy: false, busyKind: '', activityGeneration: 0, view: 'country', sortBy: 'rtt', selectedCountry: 'all', selectedUris: new Set(), visibleIndices: [], lang: localStorage.getItem('vless-audit-lang') || 'fa', lastJob: null, lastPingUri: '', interactiveId:'', interactiveKind:'', interactiveUri:'', interactiveProgress:null, deferPingSort:false, pingRouteOrder:null, pingCountryOrder:null };
+Object.assign(dictionaries.fa, { pingReport:'گزارش زنده پینگ', pingRunning:'در حال بررسی', pingComplete:'پایان بررسی', pingStopped:'متوقف شد', pingSuccess:'پاسخ موفق', pingFailures:'بدون پاسخ', pingActive:'در حال بررسی', pingRemaining:'باقی‌مانده', pingEndpoint:'Endpoint پاسخ‌گو', pingAverage:'میانگین RTT', pingBest:'بهترین RTT', pingElapsed:'زمان سپری‌شده', pingEta:'زمان تقریبی باقی‌مانده', pingStop:'توقف پینگ', pingDismiss:'بستن گزارش' });
+Object.assign(dictionaries.en, { pingReport:'Live ping report', pingRunning:'Checking', pingComplete:'Completed', pingStopped:'Stopped', pingSuccess:'Responded', pingFailures:'No response', pingActive:'In progress', pingRemaining:'Remaining', pingEndpoint:'Endpoint connected', pingAverage:'Average RTT', pingBest:'Best RTT', pingElapsed:'Elapsed', pingEta:'Estimated remaining', pingStop:'Stop ping', pingDismiss:'Dismiss report' });
+const pingReport = document.createElement('section');
+pingReport.className='panel ping-report'; pingReport.hidden=true;
+$('#results-section').prepend(pingReport);
+function renderPingReport(task) {
+  if(task.kind!=='ping-all') return;
+  const s=task.stats||{}, total=Number(task.total)||0, done=Number(task.done)||0;
+  const percent=total?Math.min(100,Math.round(done*100/total)):0;
+  const elapsed=Math.max(0,((task.finishedAt||Date.now())-(task.startedAt||Date.now()))/1000);
+  const duration=(seconds)=>{if(!Number.isFinite(seconds))return '—';const n=Math.round(seconds);return `${number(Math.floor(n/60))}:${String(n%60).padStart(2,'0')}`;};
+  const running=['starting','running','stopping'].includes(task.status);
+  const metrics=[['pingSuccess',number(s.success||0)],['pingFailures',number(s.failed||0)],['pingActive',number(s.active||0)],['pingRemaining',number(Math.max(0,total-done))],['pingEndpoint',number(s.endpoint||0)],['pingAverage',s.success?`${number(Math.round(s.rttSum/s.success))} ms`:'—'],['pingBest',s.bestRtt!=null?`${number(s.bestRtt)} ms`:'—'],['pingElapsed',duration(elapsed)],['pingEta',running&&done?duration(elapsed*(total-done)/done):'—']];
+  pingReport.hidden=false;
+  pingReport.innerHTML=`<div class="ping-report-head"><div><span class="step-label">${escapeHtml(t('pingReport'))}</span><strong>${escapeHtml(t(running?'pingRunning':task.status==='complete'?'pingComplete':'pingStopped'))}</strong></div><div class="ping-report-actions"><span>${number(done)} / ${number(total)} · ${number(percent)}%</span><button type="button" class="quiet-button" data-ping-report-action="${running?'stop':'dismiss'}">${escapeHtml(t(running?'pingStop':'pingDismiss'))}</button></div></div><div class="progress-track" role="progressbar" aria-valuenow="${percent}" aria-valuemin="0" aria-valuemax="100"><span style="width:${percent}%"></span></div><div class="ping-report-metrics">${metrics.map(([key,value])=>`<div><small>${escapeHtml(t(key))}</small><b>${escapeHtml(value)}</b></div>`).join('')}<div><small>Workers</small><b>${number(task.workerCount||0)}</b></div></div>`;
+  pingReport.dataset.taskId=task.id;
+}
+pingReport.addEventListener('click',async(event)=>{const action=event.target.closest('[data-ping-report-action]')?.dataset.pingReportAction;if(action==='dismiss')pingReport.hidden=true;else if(action==='stop'){event.target.disabled=true;await stopInteractive(pingReport.dataset.taskId);}});
 function t(key, ...args) { const value = dictionaries[state.lang][key] ?? dictionaries.fa[key] ?? key; return typeof value === 'function' ? value(...args) : value; }
 function number(value) { const numeric = Number(value); return Number.isFinite(numeric) ? (state.lang === 'fa' ? faNum.format(numeric) : new Intl.NumberFormat('en-US').format(numeric)) : (state.lang === 'fa' ? '۰' : '0'); }
 function escapeHtml(value) { return String(value ?? '').replace(/[&<>"']/g, (char) => ({ '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;' })[char]); }
@@ -498,7 +516,9 @@ async function watchInteractive(task, options = {}) {
   if(options.items) state.interactiveEntries=options.items;
   try {
     let current=task;let appliedDone=0;
+    if(current.kind==='ping-all') renderPingReport(current);
     while(['starting','running','stopping'].includes(current.status)) {
+      if(current.kind==='ping-all') renderPingReport(current);
       state.interactiveProgress={done:current.done,total:current.total};
       if(current.kind==='ping-all'&&current.done>appliedDone){
         const recent=current.recentResults||[];
@@ -510,6 +530,7 @@ async function watchInteractive(task, options = {}) {
       await new Promise((resolve)=>window.setTimeout(resolve,1000));
       current=await api(`/api/interactive/${encodeURIComponent(task.id)}`);
     }
+    if(current.kind==='ping-all') renderPingReport(current);
     if(current.status==='failed') throw new Error(current.error||t('interactiveBusy'));
     if(current.kind==='download') {
       const item=options.item||state.currentResults.find((entry)=>entry.uri===state.interactiveUri);

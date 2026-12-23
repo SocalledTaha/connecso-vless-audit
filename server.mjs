@@ -578,6 +578,7 @@ function interactiveSummary(task) {
   return {
     id: task.id, kind: task.kind, jobId: task.jobId,
     status: task.status, done: task.done || 0, total: task.total || 0, workerCount: task.workerCount || 0,
+    ...(task.kind === 'ping-all' ? { stats: task.stats || {}, startedAt: task.startedAt, finishedAt: task.finishedAt || null } : {}),
     serviceId: task.serviceId || '', result: task.result || null,
     samples: task.samples || [], recentResults: task.recentResults || [], error: task.error || '',
     updated: task.updated || new Date().toISOString(),
@@ -636,6 +637,8 @@ async function runInteractiveTask(task, job, item, config) {
       const entries = task.entries || [];
       task.status = 'running';
       task.total = entries.length;
+      task.startedAt = Date.now();
+      task.stats = { success: 0, failed: 0, endpoint: 0, active: 0, rttSum: 0, bestRtt: null };
       let start = 0;
       let saveQueue = Promise.resolve();
       let nextSaveAt = Date.now() + 2000;
@@ -646,6 +649,7 @@ async function runInteractiveTask(task, job, item, config) {
           const offset = start;
           start += PING_ALL_BATCH_SIZE;
           const chunk = entries.slice(offset, offset + PING_ALL_BATCH_SIZE);
+          task.stats.active += chunk.length;
           const countryMap = Object.fromEntries(chunk.filter(({ item }) => item.ip).map(({ item }) => [item.ip, { country: item.country || '', countryCode: item.countryCode || '' }]));
           const options = { checkExit: false, checkServices: false, signal, throwBatchErrors: true,
             concurrency: Math.max(1, Math.min(chunk.length, MAX_ROUTES_PER_XRAY, Math.floor(MAX_CONCURRENT_ROUTE_CHECKS / workerCount))) };
@@ -663,6 +667,12 @@ async function runInteractiveTask(task, job, item, config) {
             }
           }
           checks.forEach((check, index) => {
+            if (check.ok && check.ms != null) {
+              task.stats.success++;
+              task.stats.rttSum += check.ms;
+              task.stats.bestRtt = Math.min(task.stats.bestRtt ?? Infinity, check.ms);
+            } else task.stats.failed++;
+            if (check.endpointConnectMs != null) task.stats.endpoint++;
             const { item } = chunk[index];
             item.endpointConnectMs = check.endpointConnectMs ?? null;
             item.pingCheck = {
@@ -673,6 +683,7 @@ async function runInteractiveTask(task, job, item, config) {
             recent.push({ uri: item.uri, endpointConnectMs: item.endpointConnectMs, pingCheck: item.pingCheck });
           });
           task.done += chunk.length;
+          task.stats.active -= chunk.length;
           if (recent.length > 200) recent.splice(0, recent.length - 200);
           task.recentResults = recent.slice();
           task.result = { updated: task.done };
@@ -766,6 +777,10 @@ async function runInteractiveTask(task, job, item, config) {
     }
   } finally {
     await session?.close();
+    if (task.kind === 'ping-all') {
+      task.finishedAt = Date.now();
+      if (task.stats) task.stats.active = 0;
+    }
     task.updated = new Date().toISOString();
     if (activeInteractiveId === task.id) activeInteractiveId = null;
     await saveJob(RESULTS, job).catch((error) => console.error('could not save interactive result:', error.message));
