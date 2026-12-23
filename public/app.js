@@ -380,7 +380,7 @@ function outboundIssues(item) {
   const settings = outbound.settings || {};
   const stream = outbound.streamSettings || {};
   if (outbound.protocol === 'shadowsocks') {
-    const server = settings.servers?.[0] || {};
+    const server = settings.servers?.[0] || settings;
     if (!server.address || !Number.isInteger(Number(server.port)) || !server.method || !server.password) return [t('requiredFields')];
     if (item.plugin || server.plugin || server.pluginOpts || server.plugin_opts) return [t('unsupportedTransport')];
     const method = String(server.method).trim().toLowerCase();
@@ -399,8 +399,8 @@ function outboundIssues(item) {
     return [];
   }
   if (outbound.protocol === 'vmess') {
-    const server = settings.vnext?.[0] || {};
-    if (!server.address || !Number.isInteger(Number(server.port)) || !server.users?.[0]?.id) return [t('requiredFields')];
+    const server = settings.vnext?.[0] || settings;
+    if (!server.address || !Number.isInteger(Number(server.port)) || !(server.users?.[0]?.id || server.id)) return [t('requiredFields')];
     return [];
   }
   if (outbound.protocol === 'hysteria') {
@@ -418,7 +418,7 @@ function outboundIssues(item) {
   const address = settings.address || server.address; const port = settings.port || server.port; const id = settings.id || user.id;
   if (!address || !Number.isInteger(Number(port)) || Number(port) < 1 || Number(port) > 65535 || !id) issues.push(t('requiredFields'));
   if (!['tcp','ws','grpc','httpupgrade','xhttp'].includes(network)) issues.push(t('unsupportedTransport'));
-  if (!['tls','reality'].includes(String(stream.security || '').toLowerCase())) issues.push(t('unsupportedSecurity'));
+  if (!['none','tls','reality'].includes(String(stream.security || 'none').toLowerCase())) issues.push(t('unsupportedSecurity'));
   if (stream.security === 'reality') {
     const reality = stream.realitySettings || {};
     if (!reality.serverName || !reality.publicKey) issues.push(t('missingReality'));

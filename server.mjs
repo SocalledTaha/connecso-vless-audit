@@ -182,13 +182,15 @@ async function codexCollection() {
   return job;
 }
 
+// Only explicitly tagged audits with a verified exit may populate this private collection.
+const CODEX_COUNTRIES = new Set(['TR', 'AE', 'SA', 'QA', 'OM', 'BH', 'KW']);
 let codexQueue = Promise.resolve();
 function addCodexResults(source) {
   const task = codexQueue.catch(() => {}).then(async () => {
     const collection = await codexCollection();
     const seen = new Set(collection.results.map((item) => item.uri));
     for (const result of source.results || []) {
-      if (!result.ok || !result.uri || seen.has(result.uri)) continue;
+      if (!result.ok || !result.uri || !result.exit || !CODEX_COUNTRIES.has(result.exitCountryCode) || seen.has(result.uri)) continue;
       seen.add(result.uri);
       collection.results.push(structuredClone(result));
     }
@@ -200,7 +202,20 @@ function addCodexResults(source) {
   return task;
 }
 
-if (CODEX_COLLECTION_ENABLED) await codexCollection();
+if (CODEX_COLLECTION_ENABLED) {
+  const collection = await codexCollection();
+  const verified = collection.results.filter((item) => item.exit && CODEX_COUNTRIES.has(item.exitCountryCode));
+  if (verified.length !== collection.results.length) {
+    // Preserve legacy entries privately before removing unverified imports from the collection.
+    const backupDir = path.join(RESULTS, 'codex-collection-backups');
+    await mkdir(backupDir, { recursive: true, mode: 0o700 });
+    const backup = path.join(backupDir, Date.now() + '.json');
+    await writeFile(backup, JSON.stringify(collection), { mode: 0o600, flag: 'wx' });
+    collection.results = verified;
+    collection.total = collection.available = collection.done = collection.success = verified.length;
+    await saveJob(RESULTS, collection);
+  }
+}
 
 function fail(response, status, message, code = '') {
   sendJson(response, status, { error: message, ...(code ? { code } : {}) });
@@ -598,7 +613,21 @@ async function runJob(job, configs, operation = null, workerLimitOverride = null
   }
   await saveJob(RESULTS, job);
   await repairJobCountries(job).catch((error) => console.error('audit country repair failed:', job.id, error.message));
-  if (CODEX_COLLECTION_ENABLED && job.id !== CODEX_ID && job.success > 0) {
+  if (CODEX_COLLECTION_ENABLED && job.id !== CODEX_ID && job.tags?.includes('Codex') && job.success > 0) {
+    for (const item of job.results.filter((r) => r.ok && r.uri && CODEX_COUNTRIES.has(r.countryCode))) {
+      try {
+        const [config] = parseSubscription(item.uri);
+        if (!config) continue;
+        const verified = await testOne(config, {}, { checkExit: true, serviceIds: [] });
+        if (!verified.ok || !verified.exit) continue;
+        const location = (await geoMap([verified.exit]))[verified.exit];
+        if (!CODEX_COUNTRIES.has(location?.countryCode)) continue;
+        item.exit = verified.exit;
+        item.exitCountryCode = location.countryCode;
+        item.countryCode = location.countryCode;
+        item.country = location.country;
+      } catch {}
+    }
     await addCodexResults(job).catch((error) => console.error('Codex collection save failed:', error.message));
   }
   if (job.done >= job.total) {
