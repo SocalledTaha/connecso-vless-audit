@@ -30,7 +30,7 @@ const AUTO_BATCH_SIZE = 10;
 const MAX_ROUTES_PER_XRAY = 10;
 const MAX_XRAY_WORKERS = 20;
 const MAX_CONCURRENT_ROUTE_CHECKS = 100;
-const PING_ALL_BATCH_SIZE = 5;
+const PING_ALL_BATCH_SIZE = AUTO_BATCH_SIZE;
 const SUPPORTED_PROTOCOL_IDS = new Set(['vless','vmess','trojan','shadowsocks','hysteria2','wireguard','masque']);
 const SUPPORTED_SECURITY_TYPES = new Set(['tls','reality','none','other']);
 const SUPPORTED_TRANSPORT_TYPES = new Set(['tcp','ws','grpc','xhttp','httpupgrade','http2','kcp','hysteria2','quic','wireguard','masque','tcpudp','other']);
@@ -577,7 +577,7 @@ function publicHistory() {
 function interactiveSummary(task) {
   return {
     id: task.id, kind: task.kind, jobId: task.jobId,
-    status: task.status, done: task.done || 0, total: task.total || 0,
+    status: task.status, done: task.done || 0, total: task.total || 0, workerCount: task.workerCount || 0,
     serviceId: task.serviceId || '', result: task.result || null,
     samples: task.samples || [], recentResults: task.recentResults || [], error: task.error || '',
     updated: task.updated || new Date().toISOString(),
@@ -636,28 +636,60 @@ async function runInteractiveTask(task, job, item, config) {
       const entries = task.entries || [];
       task.status = 'running';
       task.total = entries.length;
-      for (let start = 0; start < entries.length; start += PING_ALL_BATCH_SIZE) {
-        if (signal.aborted) throw signal.reason || new Error('بررسی لغو شد.');
-        const chunk = entries.slice(start, start + PING_ALL_BATCH_SIZE);
-        const countryMap = Object.fromEntries(chunk.filter(({ item }) => item.ip).map(({ item }) => [item.ip, { country: item.country || '', countryCode: item.countryCode || '' }]));
-        const checks = await testBatch(chunk.map(({ config }) => config), countryMap, {
-          checkExit: false, checkServices: false, concurrency: Math.min(chunk.length, PING_ALL_BATCH_SIZE), signal, throwBatchErrors: true,
-        });
-        checks.forEach((check, index) => {
-          const { item } = chunk[index];
-          item.endpointConnectMs = check.endpointConnectMs ?? null;
-          item.pingCheck = {
-            ok: check.ok, ms: check.ms ?? null, endpointConnectMs: check.endpointConnectMs ?? null,
-            httpStatus: check.httpStatus || 0, timings: check.timings || null,
-            error: check.error || '', checked: new Date().toISOString(),
-          };
-        });
-        task.done += chunk.length;
-        task.recentResults = chunk.map(({ item }) => ({ uri: item.uri, endpointConnectMs: item.endpointConnectMs, pingCheck: item.pingCheck }));
-        task.result = { updated: task.done };
-        task.updated = new Date().toISOString();
-        await saveJob(RESULTS, job);
+      let start = 0;
+      let saveQueue = Promise.resolve();
+      let nextSaveAt = Date.now() + 2000;
+      const recent = [];
+      async function pingWorker() {
+        while (start < entries.length) {
+          if (signal.aborted) throw signal.reason || new Error('بررسی لغو شد.');
+          const offset = start;
+          start += PING_ALL_BATCH_SIZE;
+          const chunk = entries.slice(offset, offset + PING_ALL_BATCH_SIZE);
+          const countryMap = Object.fromEntries(chunk.filter(({ item }) => item.ip).map(({ item }) => [item.ip, { country: item.country || '', countryCode: item.countryCode || '' }]));
+          const options = { checkExit: false, checkServices: false, signal, throwBatchErrors: true,
+            concurrency: Math.max(1, Math.min(chunk.length, MAX_ROUTES_PER_XRAY, Math.floor(MAX_CONCURRENT_ROUTE_CHECKS / workerCount))) };
+          let checks;
+          try {
+            checks = await testBatch(chunk.map(({ config }) => config), countryMap, options);
+          } catch (error) {
+            if (signal.aborted) throw error;
+            // A malformed outbound can prevent Xray from starting the entire batch.
+            // Isolate failures so other routes still receive a fresh result.
+            checks = [];
+            for (const { config } of chunk) {
+              if (signal.aborted) throw signal.reason || error;
+              checks.push(await testOne(config, countryMap, options));
+            }
+          }
+          checks.forEach((check, index) => {
+            const { item } = chunk[index];
+            item.endpointConnectMs = check.endpointConnectMs ?? null;
+            item.pingCheck = {
+              ok: check.ok, ms: check.ms ?? null, endpointConnectMs: check.endpointConnectMs ?? null,
+              httpStatus: check.httpStatus || 0, timings: check.timings || null,
+              error: check.error || '', checked: new Date().toISOString(),
+            };
+            recent.push({ uri: item.uri, endpointConnectMs: item.endpointConnectMs, pingCheck: item.pingCheck });
+          });
+          task.done += chunk.length;
+          if (recent.length > 200) recent.splice(0, recent.length - 200);
+          task.recentResults = recent.slice();
+          task.result = { updated: task.done };
+          task.updated = new Date().toISOString();
+          if (Date.now() >= nextSaveAt) {
+            nextSaveAt = Date.now() + 2000;
+            saveQueue = saveQueue.then(() => saveJob(RESULTS, job));
+          }
+        }
       }
+      const plan = await recommendedXrayWorkerPlan();
+      const workerCount = Math.max(1, Math.min(plan.count, Math.ceil(entries.length / PING_ALL_BATCH_SIZE)));
+      task.workerCount = workerCount;
+      const outcomes = await Promise.allSettled(Array.from({ length: workerCount }, () => pingWorker()));
+      await saveQueue;
+      const failure = outcomes.find((outcome) => outcome.status === 'rejected');
+      if (failure) throw failure.reason;
     } else if (task.kind === 'download') {
       task.status = 'running';
       task.total = 5;
@@ -1026,8 +1058,9 @@ async function route(request, response) {
     const uris = [...new Set(Array.isArray(input.uris) ? input.uris.map((uri) => String(uri)) : [])];
     if (!uris.length) return fail(response, 400, 'Provide at least one route.');
     const selected = [];
+    const byUri = new Map(job.results.filter((item) => item.ok && item.uri).map((item) => [item.uri, item]));
     for (const uri of uris) {
-      const item = job.results.find((result) => result.ok && result.uri === uri);
+      const item = byUri.get(uri);
       const [config] = parseSubscription(uri);
       if (!item || !config) return fail(response, 400, 'A route does not belong to this audit.');
       selected.push({ uri, item, config });
