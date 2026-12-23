@@ -357,4 +357,6 @@
 .ping-report-metrics>div{display:grid;gap:4px;padding:9px 11px;border:1px solid var(--line);border-radius:9px;background:var(--surface-2);min-width:0}
 .ping-report-metrics small{font-size:11px;color:var(--muted)}
 .ping-report-metrics b{font-size:15px;font-variant-numeric:tabular-nums}
+.audit-report-heading{display:block;margin:14px 0 8px;font-size:14px}
+.audit-metrics{margin-top:8px}
 @media(max-width:520px){.ping-report{padding:13px}.ping-report-metrics{grid-template-columns:repeat(2,minmax(0,1fr))}}

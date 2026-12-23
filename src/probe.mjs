@@ -563,6 +563,7 @@ export async function testBatch(configs, countries, options = {}) {
   const routeComplete = (index) => {
     if (completed.has(index)) return;
     completed.add(index);
+    try { options.onResult?.(results[index]); } catch {}
     try { options.onRouteComplete?.(index); } catch {}
   };
   await Promise.all(configs.map(async (config, index) => {
@@ -613,7 +614,9 @@ export async function testBatch(configs, countries, options = {}) {
     await Promise.all(Array.from({ length: concurrency }, async () => {
       while (cursor < entries.length) {
         const index = cursor++;
+        try { options.onRouteStart?.(entries[index].index); } catch {}
         checked[index] = await testThroughSocks(entries[index].config, entries[index].base, ports[index], options);
+        results[entries[index].index] = checked[index];
         routeComplete(entries[index].index);
       }
     }));

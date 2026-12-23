@@ -277,6 +277,25 @@ function setProgress(job, detail = '') {
   elements.progressBar.style.width = `${job.total ? Math.min(100, (progressDone / job.total) * 100) : 0}%`;
   elements.progressMessage.textContent = detail || job.message || (job.finished ? t('doneCount', number(job.success || 0), number(job.total || 0)) : t('batchProgress', Number(job.workerCount) || 0));
   const stopButton=$('#stop-audit');if(stopButton)stopButton.hidden=Boolean(job.finished||!job.id);
+  renderAuditMetrics(job);
+}
+Object.assign(dictionaries.fa,{ auditLive:'گزارش زنده Audit', auditActive:'worker آماده', auditCheckingNow:'در حال بررسی', auditPeak:'اوج RAM هر worker', auditStopped:'متوقف شد', auditGood:'موفق', auditBad:'ناموفق', auditLeft:'باقی‌مانده', auditAvg:'میانگین RTT', auditBest:'بهترین RTT', auditTime:'زمان سپری‌شده', auditEta:'زمان تقریبی باقی‌مانده', auditPlanning:'آماده‌سازی', auditChecking:'بررسی مسیرها', auditFinished:'پایان' });
+Object.assign(dictionaries.en,{ auditLive:'Live audit report', auditActive:'Workers ready', auditCheckingNow:'Checking now', auditPeak:'Peak RAM per worker', auditStopped:'Stopped', auditGood:'Successful', auditBad:'Failed', auditLeft:'Remaining', auditAvg:'Average RTT', auditBest:'Best RTT', auditTime:'Elapsed', auditEta:'Estimated remaining', auditPlanning:'Preparing', auditChecking:'Checking routes', auditFinished:'Finished' });
+const auditMetrics=document.createElement('div');auditMetrics.className='ping-report-metrics audit-metrics';
+const auditHeading=document.createElement('strong');auditHeading.className='audit-report-heading';auditHeading.textContent=t('auditLive');
+$('#progress-panel').append(auditHeading);
+$('#progress-panel').append(auditMetrics);
+function renderAuditMetrics(job) {
+  const live=job.live;auditHeading.hidden=!live;if(!live){auditMetrics.hidden=true;return;}
+  auditHeading.textContent=t('auditLive');
+  auditMetrics.hidden=false;
+  const done=Number(job.progressDone)||0,total=Number(job.total)||0;
+  const seconds=Math.max(0,((live.finishedAt||Date.now())-live.startedAt)/1000);
+  const duration=(n)=>Number.isFinite(n)?`${number(Math.floor(n/60))}:${String(Math.round(n%60)).padStart(2,'0')}`:'—';
+  const metrics=[['auditActive',`${number(live.readyWorkers||0)} / ${number(job.workerCount||0)}`],['auditCheckingNow',number(live.active||0)],['auditGood',number(live.success||0)],['auditBad',number(live.failed||0)],['auditLeft',number(Math.max(0,total-done))],['auditAvg',live.success?`${number(Math.round(live.rttSum/live.success))} ms`:'—'],['auditBest',live.bestRtt!=null?`${number(live.bestRtt)} ms`:'—'],['auditPeak',live.peakMiB?`${number(live.peakMiB)} MiB`:'—'],['auditTime',duration(seconds)],['auditEta',!job.finished&&done>0?duration(seconds*(total-done)/done):'—']];
+  const markup=metrics.map(([key,value])=>`<div><small>${escapeHtml(t(key))}</small><b>${escapeHtml(value)}</b></div>`).join('');
+  if(auditMetrics.innerHTML!==markup) auditMetrics.innerHTML=markup;
+  elements.progressMessage.textContent=t(live.stage==='planning'?'auditPlanning':live.stage==='stopped'?'auditStopped':live.stage==='finished'?'auditFinished':'auditChecking');
 }
 function dateLabel(value) {
   const parsed = new Date(String(value).replace(' UTC', 'Z'));
@@ -655,16 +674,26 @@ async function monitorJob(job, generation = state.activityGeneration) {
   let current=job; if(generation!==state.activityGeneration)return; setProgress(current);updateHistoryProgress(current);
   state.currentJob=job.id;state.currentResults=[];state.selectedUris.clear();elements.results.hidden=false;elements.resultsTitle.textContent=t('newResults');elements.countries.innerHTML='';
   let loadedCount=0,lastRenderedCount=0,lastRenderedAt=Date.now();
-  while(!current.finished){
-    await new Promise((resolve)=>window.setTimeout(resolve,1100));if(generation!==state.activityGeneration)return;
-    try { current=await api(`/api/jobs/${encodeURIComponent(job.id)}?summary=1`); }
+  const stream=new EventSource(`/api/jobs/${encodeURIComponent(job.id)}/events`);
+  let latest=null,wake=null;
+  const clock=window.setInterval(()=>{if(generation===state.activityGeneration&&!current.finished)renderAuditMetrics(current);},1000);
+  stream.addEventListener('audit',(event)=>{
+    try { latest=JSON.parse(event.data); if(generation===state.activityGeneration){current=latest;setProgress(latest);updateHistoryProgress(latest);} wake?.(); } catch {}
+  });
+  try { while(!current.finished){
+    if(!latest) await new Promise((resolve)=>{const timer=window.setTimeout(resolve,5000);wake=()=>{clearTimeout(timer);resolve();};});
+    wake=null;if(generation!==state.activityGeneration)return;
+    if(latest){current=latest;latest=null;}
+    else if(stream.readyState!==EventSource.OPEN) try { current=await api(`/api/jobs/${encodeURIComponent(job.id)}?summary=1`); }
     catch { setProgress(current,t('progressReconnect'));continue; }
+    else continue;
     if(generation!==state.activityGeneration)return;setProgress(current);updateHistoryProgress(current);
+    if(!current.finished&&Number(current.done)-loadedCount<100) continue;
     let chunk;
     try { chunk=await api(`/api/jobs/${encodeURIComponent(job.id)}?offset=${loadedCount}&limit=100`); }
     catch { setProgress(current,t('progressReconnect'));continue; }
     if(chunk.results.length){state.currentResults.push(...chunk.results);loadedCount+=chunk.results.length;elements.resultsSummary.textContent=t('resultsChunk',number(loadedCount),number(chunk.success));if(loadedCount-lastRenderedCount>=50||Date.now()-lastRenderedAt>=5000||current.finished){renderResults();lastRenderedCount=loadedCount;lastRenderedAt=Date.now();}}
-  }
+  } } finally { stream.close();clearInterval(clock); }
   if(generation!==state.activityGeneration)return;
   if(current.error) elements.progressMessage.textContent=current.error;
   await reloadVisibleJobResults();elements.resultsSummary.textContent=t('resultsLoaded',number(state.currentResults.length),number(current.total||state.currentResults.length));renderResults();await loadHistory();

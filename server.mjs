@@ -81,6 +81,20 @@ for (const filename of await readdir(SUBSCRIPTIONS)) {
 const MAX_RECOVERY_RETRIES = 5;
 let activeJob = null;
 let activeOperation = null;
+const auditStreams = new Map();
+const auditBroadcastTimers = new Map();
+function publishAudit(job) {
+  if (!auditStreams.get(job.id)?.size || auditBroadcastTimers.has(job.id)) return;
+  const timer = setTimeout(() => {
+    auditBroadcastTimers.delete(job.id);
+    const message = `event: audit\ndata: ${JSON.stringify(summary(job))}\n\n`;
+    for (const response of auditStreams.get(job.id) || []) {
+      if (!response.destroyed && !response.writableNeedDrain) response.write(message);
+    }
+  }, 100);
+  timer.unref();
+  auditBroadcastTimers.set(job.id, timer);
+}
 let activeInteractiveId = null;
 const interactiveTasks = new Map();
 const sessions = new Map();
@@ -256,6 +270,7 @@ function summary(job) {
     transportTypes: cleanFilter(job.transportTypes, SUPPORTED_TRANSPORT_TYPES),
     done: job.done,
     progressDone: Math.max(Number(job.done) || 0, Number(job.progressDone) || 0),
+    live: job.live || null,
     success: job.success,
     failed: Math.max(0, job.done - job.success),
     finished: Boolean(job.finished),
@@ -398,6 +413,9 @@ async function runJob(job, configs, operation = null, workerLimitOverride = null
     job.done = checked.size;
     const liveChecked = new Set(checked);
     job.progressDone = liveChecked.size;
+    const previousSuccesses = job.results.filter((result) => result.ok && result.ms != null);
+    job.live = { startedAt: Date.now(), stage: 'planning', active: 0, readyWorkers: 0, success: previousSuccesses.length, failed: checked.size - previousSuccesses.length, rttSum: previousSuccesses.reduce((sum, result) => sum + result.ms, 0), bestRtt: previousSuccesses.reduce((best, result) => Math.min(best ?? Infinity, result.ms), null), peakMiB: 0 };
+    publishAudit(job);
     const remaining = configs.map((config, index) => ({ config, index })).filter((item) => !checked.has(item.index));
     let saveQueue = Promise.resolve();
     const persistBatch = (batchResults, indexes) => {
@@ -424,10 +442,14 @@ async function runJob(job, configs, operation = null, workerLimitOverride = null
       const wave = remaining.slice(cursor, cursor + batchSize * workerCount);
       const batches = Array.from({ length: workerCount }, (_, index) => wave.slice(index * batchSize, (index + 1) * batchSize)).filter((items) => items.length);
       job.workerCount = workerCount;
+      job.live.stage = 'checking';
+      job.live.readyWorkers = 0;
+      publishAudit(job);
       await saveJob(RESULTS, job);
       console.log(`Audit ${job.id}: ${workerCount} Xray worker(s), ${remaining.length - cursor} routes pending (RAM available ${workerPlan.availableMiB} MiB; reserve ${workerPlan.reserveMiB} MiB; estimated ${workerPlan.workerBudgetMiB} MiB per worker${workerPlan.measuredWorkerMiB ? `; measured peak ${workerPlan.measuredWorkerMiB} MiB` : '; calibrating from first worker'}).`);
       const outcomes = await Promise.allSettled(batches.map(async (batch, workerIndex) => {
         let loggedReady = false;
+        const checking = new Set();
         const results = await testBatch(batch.map((item) => item.config), countries, {
           checkExit: false,
           serviceIds: [],
@@ -437,17 +459,35 @@ async function runJob(job, configs, operation = null, workerLimitOverride = null
           onXrayReady: (routeCount) => {
             if (loggedReady) return;
             loggedReady = true;
+            job.live.readyWorkers++;
+            publishAudit(job);
             console.log(`Audit ${job.id}: worker ${workerIndex + 1}/${batches.length} Xray ready for ${routeCount} routes.`);
           },
           onXrayMemoryPeak: (peakBytes) => {
+            job.live.peakMiB = Math.max(job.live.peakMiB, Math.round(peakBytes / (1024 * 1024)));
+            publishAudit(job);
             console.log(`Audit ${job.id}: worker ${workerIndex + 1}/${batches.length} peak RSS ${Math.round(peakBytes / (1024 * 1024))} MiB.`);
           },
           onRouteComplete: (localIndex) => {
+            if (checking.delete(localIndex)) job.live.active = Math.max(0, job.live.active - 1);
             const originalIndex = batch[localIndex]?.index;
             if (Number.isInteger(originalIndex)) liveChecked.add(originalIndex);
             job.progressDone = liveChecked.size;
+            publishAudit(job);
+          },
+          onRouteStart: (index) => { checking.add(index); job.live.active++; publishAudit(job); },
+          onResult: (result) => {
+            if (!result) return;
+            if (result.ok && result.ms != null) {
+              job.live.success++;
+              job.live.rttSum += result.ms;
+              job.live.bestRtt = Math.min(job.live.bestRtt ?? Infinity, result.ms);
+            } else job.live.failed++;
+            publishAudit(job);
           },
         });
+        if (loggedReady) job.live.readyWorkers = Math.max(0, job.live.readyWorkers - 1);
+        publishAudit(job);
         await persistBatch(results, batch.map((item) => item.index));
       }));
       await saveQueue;
@@ -464,6 +504,8 @@ async function runJob(job, configs, operation = null, workerLimitOverride = null
       job.interrupted = true;
       job.resumeEligible = false;
       job.cancelled = true;
+      if (job.live) { job.live.stage = 'stopped'; job.live.finishedAt = Date.now(); job.live.active = 0; job.live.readyWorkers = 0; }
+      publishAudit(job);
       await saveJob(RESULTS, job);
       if (activeOperation === operation) {
         activeOperation = null;
@@ -489,6 +531,8 @@ async function runJob(job, configs, operation = null, workerLimitOverride = null
     }
   }
   job.finished = true;
+  if (job.live) { job.live.stage = 'finished'; job.live.finishedAt = Date.now(); job.live.active = 0; job.live.readyWorkers = 0; }
+  publishAudit(job);
   job.progressDone = job.done;
   job.interrupted = Boolean(job.error && job.done < job.total);
   job.resumeEligible = job.done < job.total && Boolean(job.scanConfigs?.length)
@@ -885,6 +929,20 @@ async function route(request, response) {
   if (!authorized(request)) {
     if (request.method === 'GET' && !url.pathname.startsWith('/api/')) return redirect(response, '/login');
     return fail(response, 401, 'برای ادامه وارد پنل شو.');
+  }
+  const auditStream = url.pathname.match(/^\/api\/jobs\/([A-Za-z0-9_-]+)\/events$/);
+  if (request.method === 'GET' && auditStream) {
+    const job = jobs.get(auditStream[1]);
+    if (!job) return fail(response, 404, 'این بررسی پیدا نشد.');
+    response.writeHead(200, { 'Content-Type': 'text/event-stream; charset=utf-8', 'Cache-Control': 'no-cache, no-transform', 'Connection': 'keep-alive', 'X-Accel-Buffering': 'no' });
+    const clients = auditStreams.get(job.id) || new Set();
+    auditStreams.set(job.id, clients);
+    clients.add(response);
+    response.write(`event: audit\ndata: ${JSON.stringify(summary(job))}\n\n`);
+    const heartbeat = setInterval(() => { if (!response.writableNeedDrain) response.write(': keepalive\n\n'); }, 15000);
+    heartbeat.unref();
+    response.on('close', () => { clearInterval(heartbeat); clients.delete(response); if (!clients.size) auditStreams.delete(job.id); });
+    return;
   }
   if (request.method === 'POST' && url.pathname === '/api/logout') {
     const cookie = request.headers.cookie || '';
