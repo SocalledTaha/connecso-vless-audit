@@ -400,6 +400,20 @@ async function repairJobCountries(job) {
     item.countryCode = typeof location === 'object' ? location.countryCode || item.countryCode || '' : item.countryCode || '';
     changed = true;
   }
+  if (changed && job.id !== CODEX_ID) {
+    const collection = jobs.get(CODEX_ID);
+    const byUri = new Map((collection?.results || []).map((item) => [item.uri, item]));
+    let updated = false;
+    for (const item of missing) {
+      const target = byUri.get(item.uri);
+      if (target && item.countryCode && !target.countryCode) {
+        target.country = item.country;
+        target.countryCode = item.countryCode;
+        updated = true;
+      }
+    }
+    if (updated) await saveJob(RESULTS, collection);
+  }
   if (changed) await saveJob(RESULTS, job);
 }
 
@@ -582,10 +596,10 @@ async function runJob(job, configs, operation = null, workerLimitOverride = null
     activeJob = null;
   }
   await saveJob(RESULTS, job);
+  await repairJobCountries(job).catch((error) => console.error('audit country repair failed:', job.id, error.message));
   if (job.id !== CODEX_ID && job.success > 0) {
     await addCodexResults(job).catch((error) => console.error('Codex collection save failed:', error.message));
   }
-  repairJobCountries(job).catch((error) => console.error('audit country repair failed:', job.id, error.message));
   if (job.done >= job.total) {
     job.scanConfigs = null;
     await unlink(path.join(RESULTS, `${job.id}.scan.json`)).catch(() => {});

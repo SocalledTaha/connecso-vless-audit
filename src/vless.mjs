@@ -264,6 +264,10 @@ function buildOutbound(config, tag) {
   }
   if (config.outbound) {
     const outbound = { ...structuredClone(config.outbound), tag: String(tag || config.outbound.tag || config.name) };
+    const stream = outbound.streamSettings;
+    if (stream?.security === 'reality' && !['tcp','raw','xhttp','grpc'].includes(String(stream.network || 'tcp').toLowerCase())) {
+      throw new Error('REALITY فقط با RAW، XHTTP و gRPC پشتیبانی می‌شود.');
+    }
     const settings = outbound.settings || {};
     if (['vless', 'vmess'].includes(outbound.protocol) && Array.isArray(settings.vnext)) {
       const server = settings.vnext[0];
@@ -296,6 +300,9 @@ function buildOutbound(config, tag) {
   if (network === 'raw') network = 'tcp';
   if (!['tcp','ws','grpc','httpupgrade','xhttp'].includes(network)) throw new Error('این نوع انتقال در نسخهٔ فعلی Xray پشتیبانی نمی‌شود.');
   const security = String(config.security || 'tls').toLowerCase();
+  if (security === 'reality' && !['tcp', 'xhttp', 'grpc'].includes(network)) {
+    throw new Error('REALITY فقط با RAW، XHTTP و gRPC پشتیبانی می‌شود.');
+  }
   const stream = { network, security };
   const serverName = q.sni || config.host;
   if (security === 'tls') stream.tlsSettings = { serverName, fingerprint:q.fp || 'chrome' };
