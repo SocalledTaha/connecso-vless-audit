@@ -262,11 +262,26 @@ function buildOutbound(config, tag) {
     const issue = shadowsocksIssue(config);
     if (issue) throw new Error(issue);
   }
-  if (config.outbound) return { ...structuredClone(config.outbound), tag: String(tag || config.outbound.tag || config.name) };
+  if (config.outbound) {
+    const outbound = { ...structuredClone(config.outbound), tag: String(tag || config.outbound.tag || config.name) };
+    const settings = outbound.settings || {};
+    if (['vless', 'vmess'].includes(outbound.protocol) && Array.isArray(settings.vnext)) {
+      const server = settings.vnext[0];
+      const user = server?.users?.[0];
+      if (settings.vnext.length !== 1 || server?.users?.length !== 1 || !user) throw new Error('ساختار چندکاربرهٔ outbound پشتیبانی نمی‌شود.');
+      const { vnext, ...rest } = settings;
+      outbound.settings = { ...rest, ...user, address: server.address, port: server.port };
+    } else if (['trojan', 'shadowsocks'].includes(outbound.protocol) && Array.isArray(settings.servers)) {
+      if (settings.servers.length !== 1) throw new Error('ساختار چندمقصدی outbound پشتیبانی نمی‌شود.');
+      const { servers, ...rest } = settings;
+      outbound.settings = { ...rest, ...servers[0] };
+    }
+    return outbound;
+  }
   const q = config.params || {};
   const outboundTag = String(tag || config.name || `${config.host}:${config.port}`);
   if (config.protocol === 'shadowsocks') {
-    return { tag:outboundTag, protocol:'shadowsocks', settings:{ servers:[{ address:config.host, port:config.port, method:q.method, password:q.password }] } };
+    return { tag:outboundTag, protocol:'shadowsocks', settings:{ address:config.host, port:config.port, method:q.method, password:q.password } };
   }
   if (config.protocol === 'hysteria2') {
     const streamSettings = { network:'hysteria', security:'tls', tlsSettings:{ serverName:q.sni || config.host }, hysteriaSettings:{ version:2, auth:q.auth, udpIdleTimeout:60 } };
@@ -299,14 +314,14 @@ function buildOutbound(config, tag) {
   else if (network === 'httpupgrade') stream.httpupgradeSettings = { path:q.path || '/', host:q.host || '' };
   else if (network === 'xhttp') stream.xhttpSettings = { path:q.path || '/', host:q.host || '', mode:q.mode || 'auto' };
   let settings;
-  if (config.protocol === 'vless') settings = { vnext:[{ address:config.host, port:config.port, users:[{ id:config.uuid, encryption:q.encryption || 'none', ...(q.flow ? {flow:q.flow} : {}) }] }] };
+  if (config.protocol === 'vless') settings = { address:config.host, port:config.port, id:config.uuid, encryption:q.encryption || 'none', ...(q.flow ? {flow:q.flow} : {}) };
   else if (config.protocol === 'vmess') {
     if (!/^[\da-f]{8}-[\da-f]{4}-[\da-f]{4}-[\da-f]{4}-[\da-f]{12}$/i.test(String(config.uuid || ''))) {
       throw new Error('شناسهٔ VMess باید UUID معتبر باشد.');
     }
-    settings = { vnext:[{ address:config.host, port:config.port, users:[{ id:config.uuid, alterId:Number(q.alterId || 0), security:q.encryption || 'auto' }] }] };
+    settings = { address:config.host, port:config.port, id:config.uuid, security:q.encryption || 'auto' };
   }
-  else settings = { servers:[{ address:config.host, port:config.port, password:q.password }] };
+  else settings = { address:config.host, port:config.port, password:q.password };
   return { tag:outboundTag, protocol:config.protocol, settings, streamSettings:stream };
 }
 export function buildXrayConfig(config, socksPort) {

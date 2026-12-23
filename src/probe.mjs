@@ -18,7 +18,8 @@ import { SERVICES, SERVICE_BY_ID } from './services.mjs';
 
 const execFileAsync = promisify(execFile);
 const XRAY = process.env.XRAY_BIN || '/usr/local/x-ui/bin/xray-linux-amd64';
-const RTT_TARGET = 'https://www.youtube.com/generate_204';
+const RTT_TARGET = process.env.RTT_TARGET || 'https://www.youtube.com/generate_204';
+const RTT_FALLBACK = process.env.RTT_FALLBACK || 'https://www.google.com/generate_204';
 const GEO_DB_PATH = process.env.GEOIP_DB_FILE || path.join(path.dirname(process.env.RESULTS_DIR || '/opt/vless-audit/results'), 'geo', 'dbip-country-lite.mmdb');
 const GEO_DB_MAX_AGE = 35 * 24 * 60 * 60 * 1000;
 const MAX_XRAY_WORKERS = 20;
@@ -428,12 +429,19 @@ async function testThroughSocks(config, base, port, options = {}) {
   const serviceIds = Array.isArray(options.serviceIds) ? new Set(options.serviceIds) : new Set();
   try {
     const started = performance.now();
-    const result = await execFileAsync('curl', [
+    const requestRtt = (target) => execFileAsync('curl', [
       '-sS', '-o', '/dev/null', '--connect-timeout', '5', '--max-time', '9',
       '-x', 'socks5h://127.0.0.1:' + port,
       '-w', '%{http_code}\t%{time_connect}\t%{time_appconnect}\t%{time_starttransfer}',
-      RTT_TARGET,
+      target,
     ], { timeout: 10500, maxBuffer: 1024 * 1024, ...(options.signal ? { signal: options.signal } : {}) });
+    let result;
+    try { result = await requestRtt(RTT_TARGET); base.rttTarget = RTT_TARGET; }
+    catch (error) {
+      if (options.signal?.aborted || !RTT_FALLBACK || RTT_FALLBACK === RTT_TARGET) throw error;
+      result = await requestRtt(RTT_FALLBACK);
+      base.rttTarget = RTT_FALLBACK;
+    }
     const [statusRaw, proxyRaw, tlsRaw, firstByteRaw] = String(result.stdout).trim().split('\t').map(Number);
     const proxyConnectMs = Number.isFinite(proxyRaw) ? Math.round(proxyRaw * 1000) : null;
     const tlsConnectMs = Number.isFinite(tlsRaw) ? Math.round(tlsRaw * 1000) : null;
@@ -528,6 +536,7 @@ export async function openProbeSession(config, countries = {}, options = {}) {
     };
   } catch (error) {
     await stopXray(child, directory);
+    error.probeBase = base;
     throw error;
   }
 }
@@ -538,7 +547,7 @@ export async function testOne(config, countries, options = {}) {
     session = await openProbeSession(config, countries, options);
     return await session.route(options);
   } catch (error) {
-    const base = resultBase(config, countries);
+    const base = error.probeBase || resultBase(config, countries);
     base.error = error.message || 'Xray outbound راه نیفتاد.';
     return base;
   } finally {
