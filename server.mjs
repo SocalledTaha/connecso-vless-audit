@@ -70,12 +70,13 @@ function filterConfigs(configs, filters = {}) {
 }
 const jobs = await loadJobs(RESULTS);
 const publicSubscriptions = new Map();
+const CODEX_ID = 'codex-audits';
 await mkdir(SUBSCRIPTIONS, { recursive: true, mode: 0o700 });
 for (const filename of await readdir(SUBSCRIPTIONS)) {
   if (!/^[A-Za-z0-9_-]{32}\.json$/.test(filename)) continue;
   try {
     const saved = JSON.parse(await readFile(path.join(SUBSCRIPTIONS, filename), 'utf8'));
-    if (Array.isArray(saved.uris) && saved.uris.length) publicSubscriptions.set(filename.slice(0, -5), saved);
+    if ((Array.isArray(saved.uris) && saved.uris.length) || saved.collection === 'codex-audits') publicSubscriptions.set(filename.slice(0, -5), saved);
   } catch {}
 }
 const MAX_RECOVERY_RETRIES = 5;
@@ -161,6 +162,44 @@ async function savePublicSubscription(uris) {
   publicSubscriptions.set(token, saved);
   return token;
 }
+
+async function codexCollection() {
+  let job = jobs.get(CODEX_ID);
+  if (job) return job;
+  job = { id: CODEX_ID, title: 'Codex Audits', created: new Date().toISOString().replace('T', ' ').replace(/\.\d{3}Z$/, ' UTC'), tags: ['Codex'], favorite: true, total: 0, available: 0, done: 0, success: 0, finished: true, interrupted: false, results: [], workerCount: 0, resumeEligible: false, checkedIndexes: [] };
+  let token = [...publicSubscriptions].find(([, sub]) => sub.collection === CODEX_ID)?.[0];
+  if (!token) {
+    token = crypto.randomBytes(24).toString('base64url');
+    const saved = { createdAt: new Date().toISOString(), collection: CODEX_ID };
+    const target = path.join(SUBSCRIPTIONS, `${token}.json`);
+    await writeFile(target, JSON.stringify(saved), { mode: 0o600, flag: 'wx' });
+    publicSubscriptions.set(token, saved);
+  }
+  job.codexToken = token;
+  await saveJob(RESULTS, job);
+  jobs.set(CODEX_ID, job);
+  return job;
+}
+
+let codexQueue = Promise.resolve();
+function addCodexResults(source) {
+  const task = codexQueue.catch(() => {}).then(async () => {
+    const collection = await codexCollection();
+    const seen = new Set(collection.results.map((item) => item.uri));
+    for (const result of source.results || []) {
+      if (!result.ok || !result.uri || seen.has(result.uri)) continue;
+      seen.add(result.uri);
+      collection.results.push(structuredClone(result));
+    }
+    collection.total = collection.available = collection.done = collection.success = collection.results.length;
+    await saveJob(RESULTS, collection);
+    return collection;
+  });
+  codexQueue = task;
+  return task;
+}
+
+await codexCollection();
 
 function fail(response, status, message, code = '') {
   sendJson(response, status, { error: message, ...(code ? { code } : {}) });
@@ -255,6 +294,7 @@ function looksLikeSubscriptionList(text) {
 }
 
 function summary(job) {
+  const codexToken = job.id === CODEX_ID ? [...publicSubscriptions].find(([, sub]) => sub.collection === CODEX_ID)?.[0] : '';
   return {
     id: job.id,
     created: job.created,
@@ -276,11 +316,11 @@ function summary(job) {
     finished: Boolean(job.finished),
     interrupted: Boolean(job.interrupted),
     error: job.error || '',
-    canRescan: true,
+    canRescan: job.id !== CODEX_ID,
     canResume: Boolean(job.finished && job.interrupted && job.done < job.total
       && ((Array.isArray(job.scanConfigs) && job.scanConfigs.length) || job.subscriptionUrl)),
-    hasSubscriptionUrl: Boolean(job.subscriptionUrl),
-    subscriptionUrl: job.subscriptionUrl || '',
+    hasSubscriptionUrl: Boolean(job.subscriptionUrl || codexToken),
+    subscriptionUrl: codexToken ? `/sub/${codexToken}` : job.subscriptionUrl || '',
     needsRescanUrl: Boolean(!job.subscriptionUrl && !job.results.some((item) => item.uri)),
     message: job.message || '',
   };
@@ -542,6 +582,9 @@ async function runJob(job, configs, operation = null, workerLimitOverride = null
     activeJob = null;
   }
   await saveJob(RESULTS, job);
+  if (job.id !== CODEX_ID && job.success > 0) {
+    await addCodexResults(job).catch((error) => console.error('Codex collection save failed:', error.message));
+  }
   repairJobCountries(job).catch((error) => console.error('audit country repair failed:', job.id, error.message));
   if (job.done >= job.total) {
     job.scanConfigs = null;
@@ -612,10 +655,11 @@ async function resumePendingJobs() {
 }
 
 function publicHistory() {
-  return [...jobs.values()]
+  const sorted = [...jobs.values()]
     .sort((a, b) => String(b.created).localeCompare(String(a.created)))
-    .slice(0, 20)
-    .map(summary);
+    .filter((job) => job.id !== CODEX_ID).slice(0, 19);
+  const collection = jobs.get(CODEX_ID);
+  return [...(collection ? [collection] : []), ...sorted].map(summary);
 }
 
 function interactiveSummary(task) {
@@ -890,7 +934,8 @@ async function route(request, response) {
   if (request.method === 'GET' && publicSubMatch) {
     const subscription = publicSubscriptions.get(publicSubMatch[1]);
     if (!subscription) return fail(response, 404, 'این لینک اشتراک پیدا نشد.');
-    const body = Buffer.from(subscription.uris.join('\n'), 'utf8').toString('base64');
+    const uris = subscription.collection === CODEX_ID ? (jobs.get(CODEX_ID)?.results || []).filter((item) => item.ok && item.uri).map((item) => item.uri) : subscription.uris;
+    const body = Buffer.from(uris.join('\n'), 'utf8').toString('base64');
     headers(response, 'text/plain; charset=utf-8');
     response.setHeader('Cache-Control', 'no-store');
     response.setHeader('Content-Disposition', 'inline; filename="subscription.txt"');
@@ -1046,6 +1091,7 @@ async function route(request, response) {
   const deleteJobMatch = url.pathname.match(/^\/api\/jobs\/([A-Za-z0-9_-]+)$/);
   if (request.method === 'DELETE' && deleteJobMatch) {
     const id = deleteJobMatch[1];
+    if (id === CODEX_ID) return fail(response, 409, 'مجموعهٔ Codex Audits برای نگهداری نتایج خودکار محفوظ است.');
     const job = jobs.get(id);
     if (!job) return fail(response, 404, 'این بررسی در سابقه پیدا نشد.');
     const liveTask = [...interactiveTasks.values()].some((task) => task.jobId === id && ['starting', 'running', 'stopping'].includes(task.status));
@@ -1090,6 +1136,7 @@ async function route(request, response) {
   }
   const rescanMatch = url.pathname.match(/^\/api\/jobs\/([A-Za-z0-9_-]+)\/rescan$/);
   if (request.method === 'POST' && rescanMatch) {
+    if (rescanMatch[1] === CODEX_ID) return fail(response, 409, 'برای بررسی مجدد از Ping all استفاده کن.');
     if (activeJob) return fail(response, 409, 'یک بررسی دیگر در حال اجراست. پس از پایان آن دوباره تلاش کن.');
     const previous = jobs.get(rescanMatch[1]);
     if (!previous) return fail(response, 404, 'این بررسی در سابقه پیدا نشد.');
@@ -1177,7 +1224,7 @@ async function route(request, response) {
   if (request.method === 'GET' && jobMatch) {
     const job = jobs.get(jobMatch[1]);
     if (!job) return fail(response, 404, 'این بررسی در سابقه پیدا نشد.');
-    if (url.searchParams.get('subscription-url') === '1') return sendJson(response, 200, { subscriptionUrl: job.subscriptionUrl || '' });
+    if (url.searchParams.get('subscription-url') === '1') return sendJson(response, 200, { subscriptionUrl: summary(job).subscriptionUrl });
     if (url.searchParams.get('summary') === '1') return sendJson(response, 200, summary(job));
     const offset = Math.max(0, Number.parseInt(url.searchParams.get('offset') || '0', 10) || 0);
     const limit = Math.min(CHUNK_SIZE, Math.max(1, Number.parseInt(url.searchParams.get('limit') || String(CHUNK_SIZE), 10) || CHUNK_SIZE));

@@ -787,7 +787,7 @@ elements.history.addEventListener('click', async (event) => {
   if (copySubButton) {
     try {
       const data = await api(`/api/jobs/${encodeURIComponent(copySubButton.dataset.copySubscription)}?subscription-url=1`);
-      if (data.subscriptionUrl) await copyText(data.subscriptionUrl, copySubButton);
+      if (data.subscriptionUrl) await copyText(new URL(data.subscriptionUrl, window.location.origin).href, copySubButton);
     } catch (error) { showError(error.message); }
     return;
   }

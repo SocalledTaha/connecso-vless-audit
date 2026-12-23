@@ -8,7 +8,7 @@ export async function loadJobs(directory) {
   const files = await Promise.all(names.map(async (name) => ({ name, modified: (await stat(path.join(directory, name))).mtimeMs })));
   files.sort((a, b) => b.modified - a.modified);
   const jobs = new Map();
-  for (const file of files.slice(0, 20)) {
+  for (const file of [...files.filter((item) => item.name === 'codex-audits.json'), ...files.filter((item) => item.name !== 'codex-audits.json').slice(0, 20)]) {
     try {
       const job = JSON.parse(await readFile(path.join(directory, file.name), 'utf8'));
       if (!job.id || !Array.isArray(job.results)) continue;
@@ -116,7 +116,7 @@ async function writeSavedJob(directory, job) {
   const names = (await readdir(directory)).filter((name) => name.endsWith('.json') && !name.endsWith('.scan.json'));
   const files = await Promise.all(names.map(async (name) => ({ name, modified: (await stat(path.join(directory, name))).mtimeMs })));
   files.sort((a, b) => b.modified - a.modified);
-  await Promise.all(files.slice(20).flatMap((item) => [
+  await Promise.all(files.filter((item) => item.name !== 'codex-audits.json').slice(20).flatMap((item) => [
     unlink(path.join(directory, item.name)).catch(() => {}),
     unlink(path.join(directory, item.name.replace(/\.json$/, '.scan.json'))).catch(() => {}),
   ]));
