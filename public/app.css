@@ -362,3 +362,6 @@
 @media(max-width:520px){.ping-report{padding:13px}.ping-report-metrics{grid-template-columns:repeat(2,minmax(0,1fr))}}
 
 .route-identity { grid-column: 1 / -1; display: flex; flex-wrap: wrap; gap: .35rem 1rem; font-size: .85rem; overflow-wrap: anywhere; }
+
+.result-item.route-card .route-provider{display:inline-flex;align-items:center;gap:6px;min-width:0;overflow-wrap:anywhere}
+.result-item.route-card .route-provider .country-flag{width:18px;height:13px;object-fit:cover;flex:none}
