@@ -7,7 +7,7 @@ import { promisify } from 'node:util';
 import dns from 'node:dns/promises';
 import { fileURLToPath } from 'node:url';
 import { parseSubscription } from './src/vless.mjs';
-import { geoMap, publicAddresses, recommendedXrayWorkerPlan, testBatch, testOne, testDownload, openProbeSession, inspectRouteIdentity } from './src/probe.mjs';
+import { geoMap, publicAddresses, recommendedXrayWorkerPlan, testBatch, testOne, testDownload, openProbeSession, inspectRouteIdentity, lookupCity } from './src/probe.mjs';
 import { loadJobs, saveJob } from './src/store.mjs';
 import { SERVICES, SERVICE_GROUPS } from './src/services.mjs';
 
@@ -792,7 +792,7 @@ async function runInteractiveTask(task, job, item, config) {
             if (check.endpointConnectMs != null) task.stats.endpoint++;
             const { item } = chunk[index];
             item.endpointConnectMs = check.endpointConnectMs ?? null;
-            for (const key of ['exit','exitCountry','exitCountryCode','exitNetwork','endpointNetwork','identityCheckedAt']) {
+            for (const key of ['exit','exitCountry','exitCountryCode','exitNetwork','endpointNetwork','identityCheckedAt','city']) {
               if (Object.hasOwn(check, key) && (check[key] || !item[key])) item[key] = check[key];
             }
             item.pingCheck = {
@@ -802,7 +802,7 @@ async function runInteractiveTask(task, job, item, config) {
             };
             recent.push({ uri: item.uri, endpointConnectMs: item.endpointConnectMs, pingCheck: item.pingCheck,
               exit:item.exit, exitCountry:item.exitCountry, exitCountryCode:item.exitCountryCode,
-              exitNetwork:item.exitNetwork, endpointNetwork:item.endpointNetwork, identityCheckedAt:item.identityCheckedAt });
+              exitNetwork:item.exitNetwork, endpointNetwork:item.endpointNetwork, identityCheckedAt:item.identityCheckedAt, city:item.city });
           });
           task.done += chunk.length;
           task.stats.active -= chunk.length;
@@ -1233,7 +1233,7 @@ async function route(request, response) {
     catch { return fail(response, 400, 'Invalid request.'); }
     const item = job.results.find((entry) => entry.ok && entry.uri === input.uri);
     if (!item) return fail(response, 404, 'Route not found.');
-    const code = item.exit && item.exitCountryCode || item.countryCode || '';
+    const code = item.countryCode || '';
     const country = /^[A-Z]{2}$/.test(code) ? new Intl.DisplayNames(['en'], { type:'region' }).of(code) : 'Unknown';
     const flag = /^[A-Z]{2}$/.test(code) ? String.fromCodePoint(...[...code].map((c) => 127397 + c.charCodeAt(0))) : '🌐';
     const organization = String(item.endpointNetwork?.organization || '').trim()
@@ -1242,7 +1242,9 @@ async function route(request, response) {
     const ms = item.pingCheck?.endpointConnectMs ?? item.endpointConnectMs;
     const ping = Number.isFinite(ms) ? Math.round(ms) + 'ms' : 'TCP-unknown';
     if (!item.copyNumber) item.copyNumber = crypto.randomInt(1000, 10000);
-    const tag = [flag, country, provider, ping, String(item.copyNumber)].join(' ');
+    const city = item.city || await lookupCity(item.ip);
+    if (city) item.city = city;
+    const tag = [flag, country, city, provider, ping, String(item.copyNumber)].filter(Boolean).join(' ');
     let uri;
     if (item.uri.startsWith('xray-json:')) {
       const outbound = JSON.parse(decodeURIComponent(item.uri.slice('xray-json:'.length)));
@@ -1302,7 +1304,7 @@ async function route(request, response) {
     activeInteractiveId = 'ping-' + crypto.randomBytes(8).toString('hex');
     try {
       const check = await testOne(config, countryMap, { checkExit: true, checkServices: false });
-      for (const key of ['exit','exitCountry','exitCountryCode','exitNetwork','endpointNetwork','identityCheckedAt']) {
+      for (const key of ['exit','exitCountry','exitCountryCode','exitNetwork','endpointNetwork','identityCheckedAt','city']) {
         if (Object.hasOwn(check, key) && (check[key] || !item[key])) item[key] = check[key];
       }
       item.endpointConnectMs = check.endpointConnectMs ?? null;

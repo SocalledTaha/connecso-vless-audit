@@ -238,6 +238,43 @@ export async function geoMap(addresses) {
   return countries;
 }
 
+// City data is optional and separate from country data. Never infer a city from an ASN.
+const CITY_DB_PATH = process.env.GEOIP_CITY_DB_FILE || path.join(path.dirname(GEO_DB_PATH), 'dbip-city-lite.mmdb');
+let cityReaderPromise;
+async function getCityReader() {
+  if (!cityReaderPromise) cityReaderPromise = (async () => {
+    try { return await maxmind.open(CITY_DB_PATH); } catch {}
+    const temporary = CITY_DB_PATH + '.download-' + process.pid;
+    try {
+      await mkdir(path.dirname(CITY_DB_PATH), { recursive:true });
+      const now = new Date();
+      for (let age = 0; age < 3; age++) {
+        const month = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - age, 1));
+        const release = month.getUTCFullYear() + '-' + String(month.getUTCMonth() + 1).padStart(2, '0');
+        try {
+          const response = await fetch('https://download.db-ip.com/free/dbip-city-lite-' + release + '.mmdb.gz', { signal:AbortSignal.timeout(60000) });
+          if (!response.ok || !response.body) continue;
+          await pipeline(Readable.fromWeb(response.body), createGunzip(), createWriteStream(temporary, { mode:0o640 }));
+          const reader = await maxmind.open(temporary);
+          if (!reader.get('8.8.8.8')?.country?.iso_code) throw new Error('Invalid city database');
+          await renameFile(temporary, CITY_DB_PATH);
+          return reader;
+        } catch { await rm(temporary, { force:true }).catch(() => {}); }
+      }
+    } catch {}
+    return null;
+  })().then((reader) => {
+    if (!reader) { const timer = setTimeout(() => { cityReaderPromise = null; }, 3600000); timer.unref(); }
+    return reader;
+  });
+  return cityReaderPromise;
+}
+export async function lookupCity(address) {
+  if (!isIP(address || '') || !isPublicAddress(address)) return '';
+  const reader = await getCityReader();
+  try { return reader?.get(address)?.city?.names?.en || ''; } catch { return ''; }
+}
+
 // Team Cymru maps an observed IP to its BGP origin and registered AS name.
 const networkCache = new Map();
 export async function lookupNetwork(address) {
@@ -482,6 +519,7 @@ function resultBase(config, countries) {
 }
 
 async function testThroughSocks(config, base, port, options = {}) {
+  const cityLookup = lookupCity(base.ip).then((city) => { if (city) base.city = city; });
   const checkExit = options.checkExit !== false;
   const serviceIds = Array.isArray(options.serviceIds) ? new Set(options.serviceIds) : new Set();
   try {
@@ -541,6 +579,7 @@ async function testThroughSocks(config, base, port, options = {}) {
     if (options.signal?.aborted) throw options.signal.reason || error;
     base.error = error.message || 'اتصال HTTPS از مسیر کانفیگ ناموفق بود.';
   }
+  await cityLookup;
   return base;
 }
 
